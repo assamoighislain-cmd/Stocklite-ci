@@ -469,6 +469,16 @@ export function StockPage({ products, priceTypes = [], currency, companyName, on
     let countLow = 0;
     let countOut = 0;
 
+    const fmtPdfNum = (n: number, maxFrac = 0) =>
+      new Intl.NumberFormat('fr-FR', { maximumFractionDigits: maxFrac })
+        .format(n)
+        .replace(/[\u202F\u00A0]/g, ' ');
+
+    const fmtPdfQty = (n: number) => fmtQty(n).replace(/[\u202F\u00A0]/g, ' ');
+
+    const renderMoney = (n: number) =>
+      `<span class="money"><span class="amt">${esc(fmtPdfNum(n, 0))}</span><span class="cur">${esc(currency)}</span></span>`;
+
     const rows = filtered.map((p, i) => {
       const isOut = p.track_stock && p.stock_quantity <= 0;
       const isLow = p.track_stock && p.stock_quantity > 0 && p.stock_quantity <= p.stock_min;
@@ -498,14 +508,14 @@ export function StockPage({ products, priceTypes = [], currency, companyName, on
           specificPtCells = docPriceTypes.map(pt => {
             const match = (p.prices ?? []).find(pr => pr.price_type_id === pt.id);
             const v = match?.price ?? 0;
-            return `<td class="num right muted">${v > 0 ? esc(fmt(v)) : '—'}</td>`;
+            return `<td class="num right muted">${v > 0 ? renderMoney(v) : '—'}</td>`;
           }).join('');
         } else {
           const allowed = new Set(docPriceTypes.map(pt => pt.id));
           const items = (p.prices ?? []).filter(pr => allowed.has(pr.price_type_id) && pr.price > 0);
           specificPtCells = items.length === 0
             ? '<td class="muted">—</td>'
-            : `<td>${items.map(pr => `<span class="pt-tag">${esc(pr.price_type?.name ?? '')} : <b class="num">${esc(fmt(pr.price))}</b></span>`).join(' ')}</td>`;
+            : `<td>${items.map(pr => `<span class="pt-tag">${esc(pr.price_type?.name ?? '')} : <b class="num">${renderMoney(pr.price)}</b></span>`).join(' ')}</td>`;
         }
       }
 
@@ -515,22 +525,21 @@ export function StockPage({ products, priceTypes = [], currency, companyName, on
           <span class="prod-name">${esc(p.name)}</span>
           ${p.unit ? `<span class="prod-unit">${esc(p.unit)}</span>` : ''}
         </td>
-        <td class="num right muted">${hasWeight ? `${esc(fmtQty(Number(p.weight)))} kg` : '—'}</td>
+        <td class="num right muted">${hasWeight ? `${esc(fmtPdfQty(Number(p.weight)))} kg` : '—'}</td>
         <td class="mono muted">${p.reference ? esc(p.reference) : '—'}</td>
-        <td class="num right bold ${isOut ? 'txt-danger' : !isCommercial && isLow ? 'txt-warn' : ''}">${p.track_stock ? esc(fmtQty(p.stock_quantity)) : '—'}</td>
-        ${!isCommercial ? `<td class="num right muted">${p.track_stock ? esc(fmtQty(p.stock_min)) : '—'}</td>` : ''}
-        <td class="num right">${p.price > 0 ? esc(fmt(p.price)) : '—'}</td>
+        <td class="num right bold ${isOut ? 'txt-danger' : !isCommercial && isLow ? 'txt-warn' : ''}">${p.track_stock ? esc(fmtPdfQty(p.stock_quantity)) : '—'}</td>
+        ${!isCommercial ? `<td class="num right muted">${p.track_stock ? esc(fmtPdfQty(p.stock_min)) : '—'}</td>` : ''}
+        <td class="num right">${p.price > 0 ? renderMoney(p.price) : '—'}</td>
         ${specificPtCells}
-        ${showFinancialCols ? `<td class="num right">${p.purchase_price > 0 ? esc(fmt(p.purchase_price)) : '—'}</td>` : ''}
-        ${showFinancialCols ? `<td class="num right semibold">${p.track_stock && p.purchase_price > 0 ? esc(fmt(stockVal)) : '—'}</td>` : ''}
-        ${showCaPotentielCol ? `<td class="num right">${p.track_stock && p.price > 0 ? esc(fmt(caPotentiel)) : '—'}</td>` : ''}
-        ${showFinancialCols ? `<td class="num right">${margeUnit > 0 ? `${esc(fmt(margeUnit))} <span class="pct">(${margePct.toFixed(0)}%)</span>` : '—'}</td>` : ''}
+        ${showFinancialCols ? `<td class="num right">${p.purchase_price > 0 ? renderMoney(p.purchase_price) : '—'}</td>` : ''}
+        ${showFinancialCols ? `<td class="num right semibold">${p.track_stock && p.purchase_price > 0 ? renderMoney(stockVal) : '—'}</td>` : ''}
+        ${showCaPotentielCol ? `<td class="num right">${p.track_stock && p.price > 0 ? renderMoney(caPotentiel) : '—'}</td>` : ''}
+        ${showFinancialCols ? `<td class="num right">${margeUnit > 0 ? `${renderMoney(margeUnit)} <span class="pct">(${margePct.toFixed(0)}%)</span>` : '—'}</td>` : ''}
         ${!isCommercial ? `<td class="center"><span class="status-tag ${stateClass}">${stateLabel}</span></td>` : ''}
       </tr>`;
     }).join('');
 
     const totalCols = (isCommercial ? 7 : (showFinancialCols ? 12 : 8)) + extraPtCols;
-    const fmtNum = (n: number) => new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 }).format(n);
 
     const specificPtHeaders = extraPtCols === 0
       ? ''
@@ -541,28 +550,28 @@ export function StockPage({ products, priceTypes = [], currency, companyName, on
     const summaryCardsArr = isCommercial
       ? [
           `<div class="kpi"><span class="kpi-label">Articles listés</span><b class="kpi-val num">${filtered.length}</b></div>`,
-          `<div class="kpi"><span class="kpi-label">Total pièces</span><b class="kpi-val num">${esc(fmtNum(totalFilteredPieces))}</b></div>`,
-          `<div class="kpi"><span class="kpi-label">CA potentiel</span><b class="kpi-val num">${esc(fmt(totalFilteredCaPotentiel))}</b></div>`,
+          `<div class="kpi"><span class="kpi-label">Total pièces</span><b class="kpi-val num">${esc(fmtPdfNum(totalFilteredPieces, 2))}</b></div>`,
+          `<div class="kpi kpi-money"><span class="kpi-label">CA potentiel</span><b class="kpi-val num">${renderMoney(totalFilteredCaPotentiel)}</b></div>`,
         ]
       : [
           `<div class="kpi"><span class="kpi-label">Articles listés</span><b class="kpi-val num">${filtered.length}</b></div>`,
-          `<div class="kpi"><span class="kpi-label">Total pièces</span><b class="kpi-val num">${esc(fmtNum(totalFilteredPieces))}</b></div>`,
+          `<div class="kpi"><span class="kpi-label">Total pièces</span><b class="kpi-val num">${esc(fmtPdfNum(totalFilteredPieces, 2))}</b></div>`,
           `<div class="kpi"><span class="kpi-label">Stock bas / Rupture</span><b class="kpi-val num">${countLow} / ${countOut}</b></div>`,
           ...(showFinancialCols ? [
-            `<div class="kpi"><span class="kpi-label">Valeur d'achat</span><b class="kpi-val num">${esc(fmt(totalFilteredStockVal))}</b></div>`,
-            `<div class="kpi"><span class="kpi-label">CA potentiel</span><b class="kpi-val num">${esc(fmt(totalFilteredCaPotentiel))}</b></div>`,
-            `<div class="kpi"><span class="kpi-label">Marge potentielle</span><b class="kpi-val num">${esc(fmt(totalFilteredMarge))}</b></div>`,
+            `<div class="kpi kpi-money"><span class="kpi-label">Valeur d'achat</span><b class="kpi-val num">${renderMoney(totalFilteredStockVal)}</b></div>`,
+            `<div class="kpi kpi-money"><span class="kpi-label">CA potentiel</span><b class="kpi-val num">${renderMoney(totalFilteredCaPotentiel)}</b></div>`,
+            `<div class="kpi kpi-money"><span class="kpi-label">Marge potentielle</span><b class="kpi-val num">${renderMoney(totalFilteredMarge)}</b></div>`,
           ] : []),
         ];
     const summaryCards = summaryCardsArr.join('');
-    const kpiCols = summaryCardsArr.length;
+    const kpiGridTemplate = isCommercial ? '1fr 1fr 1.6fr' : 'repeat(3,1fr)';
 
     return `<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><style>
       *{box-sizing:border-box;margin:0;padding:0}
-      html,body{background:#ffffff !important;color:#0f172a;font-family:'Segoe UI',-apple-system,Arial,sans-serif;font-size:11px;line-height:1.4}
+      html,body{background:#ffffff !important;color:#0f172a;font-family:Arial,Helvetica,'Segoe UI',sans-serif;font-size:10.5px;line-height:1.4}
       body{padding:16px 18px}
-      .num{font-variant-numeric:tabular-nums}
-      .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:10px}
+      .num{white-space:nowrap}
+      .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:9.5px}
       .center{text-align:center}
       .right{text-align:right}
       .bold{font-weight:700}
@@ -571,27 +580,32 @@ export function StockPage({ products, priceTypes = [], currency, companyName, on
       .txt-danger{color:#b91c1c}
       .txt-warn{color:#92400e}
 
+      .money{display:inline-block;white-space:nowrap}
+      .money .amt{display:inline-block;white-space:nowrap}
+      .money .cur{display:inline-block;margin-left:5px;font-size:0.84em;font-weight:600;color:#475569;white-space:nowrap}
+
       .doc-header{display:flex;justify-content:space-between;align-items:flex-end;padding-bottom:12px;margin-bottom:14px;border-bottom:2px solid #0f172a;background:#ffffff}
       .company{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.8px;color:#0f172a;margin-bottom:3px}
-      .doc-title{font-size:20px;font-weight:800;letter-spacing:-.3px;color:#0f172a;text-transform:uppercase}
-      .doc-sub{font-size:11px;color:#334155;margin-top:3px}
-      .doc-meta{text-align:right;font-size:10.5px;color:#334155}
+      .doc-title{font-size:19px;font-weight:800;letter-spacing:-.2px;color:#0f172a;text-transform:uppercase}
+      .doc-sub{font-size:10.5px;color:#334155;margin-top:3px}
+      .doc-meta{text-align:right;font-size:10px;color:#334155}
       .doc-meta div+div{margin-top:2px}
 
-      .kpi-grid{display:grid;grid-template-columns:repeat(${kpiCols},1fr);gap:8px;margin-bottom:16px;background:#ffffff}
-      .kpi{background:#ffffff;border:1px solid #cbd5e1;padding:7px 9px}
+      .kpi-grid{display:grid;grid-template-columns:${kpiGridTemplate};gap:10px;margin-bottom:16px;background:#ffffff}
+      .kpi{background:#ffffff;border:1px solid #cbd5e1;padding:8px 11px;min-width:0}
       .kpi-label{display:block;font-size:8.5px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:#475569}
-      .kpi-val{display:block;font-size:12.5px;font-weight:700;color:#0f172a;margin-top:2px;white-space:nowrap}
+      .kpi-val{display:block;font-size:12.5px;font-weight:700;color:#0f172a;margin-top:3px;line-height:1.25}
+      .kpi .money .cur{margin-left:6px}
 
       table{width:100%;border-collapse:collapse;background:#ffffff}
-      thead th{background:#ffffff;color:#0f172a;padding:7px 5px;font-size:9px;font-weight:700;text-transform:uppercase;letter-spacing:.45px;border-top:1.5px solid #0f172a;border-bottom:1.5px solid #0f172a;text-align:left;white-space:nowrap}
+      thead th{background:#ffffff;color:#0f172a;padding:7px 6px;font-size:8.8px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;border-top:1.5px solid #0f172a;border-bottom:1.5px solid #0f172a;text-align:left;white-space:nowrap}
       tbody tr{background:#ffffff}
-      tbody td{background:#ffffff;padding:6px 5px;border-bottom:1px solid #cbd5e1;vertical-align:middle;color:#0f172a}
-      tfoot td{background:#ffffff;padding:8px 5px;font-weight:700;color:#0f172a;border-top:1.5px solid #0f172a;border-bottom:1.5px solid #0f172a;white-space:nowrap}
+      tbody td{background:#ffffff;padding:6px 6px;border-bottom:1px solid #cbd5e1;vertical-align:middle;color:#0f172a}
+      tfoot td{background:#ffffff;padding:8px 6px;font-weight:700;color:#0f172a;border-top:1.5px solid #0f172a;border-bottom:1.5px solid #0f172a;white-space:nowrap}
 
       .prod-name{font-weight:600;color:#0f172a}
-      .prod-unit{margin-left:5px;font-size:9.5px;color:#64748b}
-      .pct{font-size:9px;color:#64748b;font-weight:400}
+      .prod-unit{margin-left:5px;font-size:9px;color:#64748b}
+      .pct{font-size:8.8px;color:#64748b;font-weight:400;margin-left:2px}
       .pt-tag{display:inline-block;margin:1px 3px 1px 0;padding:1px 5px;border:1px solid #cbd5e1;background:#ffffff;color:#0f172a;font-size:9px;white-space:nowrap}
 
       .status-tag{display:inline-block;padding:1px 6px;font-size:8.5px;font-weight:700;text-transform:uppercase;letter-spacing:.3px;background:#ffffff;border:1px solid #94a3b8;color:#334155;white-space:nowrap}
@@ -624,19 +638,19 @@ export function StockPage({ products, priceTypes = [], currency, companyName, on
 
       <table>
         <thead><tr>
-          <th class="center" style="width:28px">#</th>
+          <th class="center" style="width:26px">#</th>
           <th>Désignation</th>
-          <th class="right" style="width:58px">Poids</th>
-          <th style="width:82px">Référence</th>
-          <th class="right" style="width:58px">Stock</th>
-          ${!isCommercial ? '<th class="right" style="width:52px">Seuil</th>' : ''}
-          <th class="right">Prix vente</th>
+          <th class="right" style="width:54px">Poids</th>
+          <th style="width:76px">Référence</th>
+          <th class="right" style="width:52px">Stock</th>
+          ${!isCommercial ? '<th class="right" style="width:48px">Seuil</th>' : ''}
+          <th class="right" style="min-width:82px">Prix vente</th>
           ${specificPtHeaders}
-          ${showFinancialCols ? '<th class="right">Prix achat</th>' : ''}
-          ${showFinancialCols ? '<th class="right">Valeur stock</th>' : ''}
-          ${showCaPotentielCol ? '<th class="right">CA potentiel</th>' : ''}
-          ${showFinancialCols ? '<th class="right">Marge U.</th>' : ''}
-          ${!isCommercial ? '<th class="center" style="width:74px">Statut</th>' : ''}
+          ${showFinancialCols ? '<th class="right" style="min-width:82px">Prix achat</th>' : ''}
+          ${showFinancialCols ? '<th class="right" style="min-width:88px">Valeur stock</th>' : ''}
+          ${showCaPotentielCol ? '<th class="right" style="min-width:96px">CA potentiel</th>' : ''}
+          ${showFinancialCols ? '<th class="right" style="min-width:88px">Marge U.</th>' : ''}
+          ${!isCommercial ? '<th class="center" style="width:72px">Statut</th>' : ''}
         </tr></thead>
         <tbody>
           ${rows || `<tr><td colspan="${totalCols}" class="center muted" style="padding:18px">Aucun article à afficher.</td></tr>`}
@@ -644,14 +658,14 @@ export function StockPage({ products, priceTypes = [], currency, companyName, on
         ${filtered.length > 0 ? `<tfoot>
           <tr>
             <td colspan="4" class="right">TOTAL (${filtered.length} référence${filtered.length > 1 ? 's' : ''})</td>
-            <td class="num right">${esc(fmtNum(totalFilteredPieces))}</td>
+            <td class="num right">${esc(fmtPdfNum(totalFilteredPieces, 2))}</td>
             ${!isCommercial ? '<td></td>' : ''}
             <td></td>
             ${Array.from({ length: extraPtCols }).map(() => '<td></td>').join('')}
             ${showFinancialCols ? '<td></td>' : ''}
-            ${showFinancialCols ? `<td class="num right">${esc(fmt(totalFilteredStockVal))}</td>` : ''}
-            ${showCaPotentielCol ? `<td class="num right">${esc(fmt(totalFilteredCaPotentiel))}</td>` : ''}
-            ${showFinancialCols ? `<td class="num right">${esc(fmt(totalFilteredMarge))}</td>` : ''}
+            ${showFinancialCols ? `<td class="num right">${renderMoney(totalFilteredStockVal)}</td>` : ''}
+            ${showCaPotentielCol ? `<td class="num right">${renderMoney(totalFilteredCaPotentiel)}</td>` : ''}
+            ${showFinancialCols ? `<td class="num right">${renderMoney(totalFilteredMarge)}</td>` : ''}
             ${!isCommercial ? '<td></td>' : ''}
           </tr>
         </tfoot>` : ''}

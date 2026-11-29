@@ -512,6 +512,9 @@ function AppShell({
         return (
           <OrdersPage
             orders={orders}
+            products={products}
+            families={families}
+            settings={settings}
             onNavigate={navigate}
             canValidate={isAdmin || isGerant}
             onValidate={async id => { await updateOrder(id, { status: 'validee' }); }}
@@ -519,6 +522,7 @@ function AppShell({
               const inv = await convertToInvoice(id, create);
               if (inv) navigate({ page: 'invoice-detail', id: inv.id });
             }}
+            onMarkItemsPrinted={markItemsPrinted}
             {...(isAdmin || isSuperAdmin ? {
               onDelete: async id => { await removeOrder(id); }
             } : {})}
@@ -532,11 +536,13 @@ function AppShell({
             products={products}
             commerciaux={commerciaux}
             families={families}
+            settings={settings}
             preselectedCustomerId={route.customerId}
             editId={route.editId}
             fetchOne={fetchOneOrder}
             onSave={createOrder}
             onUpdate={updateOrder}
+            onMarkItemsPrinted={markItemsPrinted}
             onNavigate={navigate}
             defaultCommercialId={profile.commercial_id ?? null}
             fetchCustomerContacts={fetchContacts}

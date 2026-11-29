@@ -205,22 +205,30 @@ export function useOrders(locationId?: string | null, tenantId?: string | null) 
     const itemRows = input.items.map(i => ({
       id: crypto.randomUUID(), order_id: ordId, product_id: i.product_id || null,
       description: i.description, quantity: i.quantity, unit_price: i.unit_price,
-      sort_order: i.sort_order,
+      sort_order: i.sort_order, printed_at: null as string | null,
       created_at: now, updated_at: now,
     }));
     if (itemRows.length) await supabase.from('order_items').insert(itemRows);
 
     broadcastTabSync({ type: 'data-mutated', domains: ['orders'], timestamp: Date.now() });
     await fetchAll();
-    return { id: ordId, order_number: ordNumber, customer_id: input.customer_id,
+    const fresh = await fetchOne(ordId);
+    if (fresh) return fresh;
+    return {
+      id: ordId, order_number: ordNumber, customer_id: input.customer_id,
       commercial_id: input.commercial_id, location_id: locationId ?? null,
       date: input.date, status: 'brouillon', tax_rate: input.tax_rate,
       subtotal, tax_amount, total, notes: input.notes, created_by: null,
       contact_name: input.contact_name ?? null, contact_email: input.contact_email ?? null, contact_phone: input.contact_phone ?? null,
-      created_at: now, updated_at: now } as Order;
+      items: itemRows.map(r => ({
+        ...r,
+        total: Math.round(r.quantity * r.unit_price * 100) / 100,
+      })),
+      created_at: now, updated_at: now,
+    } as Order;
   }
 
-  async function update(id: string, input: Partial<CreateOrderInput> & { status?: OrderStatus }) {
+  async function update(id: string, input: Partial<CreateOrderInput> & { status?: OrderStatus }): Promise<Order | null> {
     const now = new Date().toISOString();
     const patch: Record<string, unknown> = { updated_at: now };
     if (input.customer_id !== undefined) patch.customer_id = input.customer_id;
@@ -265,15 +273,27 @@ export function useOrders(locationId?: string | null, tenantId?: string | null) 
     }
 
     await supabase.from('orders').update(patch).eq('id', id);
+    broadcastTabSync({ type: 'data-mutated', domains: ['orders'], timestamp: Date.now() });
     await fetchAll();
+    return fetchOne(id);
   }
 
   async function markItemsPrinted(itemIds: string[]) {
+    if (itemIds.length === 0) return;
     const now = new Date().toISOString();
-    for (const itemId of itemIds) {
-      await supabase.from('order_items').update({ printed_at: now }).eq('id', itemId);
+    const idSet = new Set(itemIds);
+    // Optimistically update local state immediately
+    setOrders(prev =>
+      prev.map(o => ({
+        ...o,
+        items: (o.items ?? []).map(it => (idSet.has(it.id) ? { ...it, printed_at: now } : it)),
+      })),
+    );
+    if (typeof navigator !== 'undefined' && navigator.onLine) {
+      await supabase.from('order_items').update({ printed_at: now }).in('id', itemIds);
+      broadcastTabSync({ type: 'data-mutated', domains: ['orders'], timestamp: Date.now() });
+      await fetchAll();
     }
-    await fetchAll();
   }
 
   async function remove(id: string) {
