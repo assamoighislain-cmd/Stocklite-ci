@@ -1,0 +1,1 @@
+ALTER TABLE held_carts ADD COLUMN IF NOT EXISTS discount_amount numeric DEFAULT 0;

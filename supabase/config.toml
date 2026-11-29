@@ -1,0 +1,20 @@
+[functions.create-tenant-user]
+verify_jwt = true
+
+[functions.delete-user]
+verify_jwt = true
+
+[functions.fne-certify]
+verify_jwt = true
+
+[functions.whatsapp-notify]
+verify_jwt = true
+
+[functions.send-push]
+verify_jwt = true
+
+[functions.license-reminder]
+verify_jwt = false
+
+[functions.notify-new-tenant]
+verify_jwt = false

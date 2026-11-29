@@ -1,0 +1,50 @@
+/*
+# Force RLS on all tenant-scoped tables
+
+## Summary
+All tables had RLS enabled but NOT forced, meaning the table owner bypasses
+all policies. This broke tenant isolation: a user from one tenant could see
+data belonging to another tenant when queries ran as the table owner.
+
+## Security
+FORCING RLS ensures even the table owner is subject to the policies.
+This is critical for multi-tenant isolation.
+*/
+
+ALTER TABLE accounting_entries FORCE ROW LEVEL SECURITY;
+ALTER TABLE caisse_closing_lines FORCE ROW LEVEL SECURITY;
+ALTER TABLE caisse_closings FORCE ROW LEVEL SECURITY;
+ALTER TABLE caisses FORCE ROW LEVEL SECURITY;
+ALTER TABLE commerciaux FORCE ROW LEVEL SECURITY;
+ALTER TABLE company_settings FORCE ROW LEVEL SECURITY;
+ALTER TABLE customers FORCE ROW LEVEL SECURITY;
+ALTER TABLE deletes_log FORCE ROW LEVEL SECURITY;
+ALTER TABLE delivery_note_items FORCE ROW LEVEL SECURITY;
+ALTER TABLE delivery_notes FORCE ROW LEVEL SECURITY;
+ALTER TABLE dotation_items FORCE ROW LEVEL SECURITY;
+ALTER TABLE dotations FORCE ROW LEVEL SECURITY;
+ALTER TABLE held_carts FORCE ROW LEVEL SECURITY;
+ALTER TABLE holdings FORCE ROW LEVEL SECURITY;
+ALTER TABLE invoice_items FORCE ROW LEVEL SECURITY;
+ALTER TABLE invoices FORCE ROW LEVEL SECURITY;
+ALTER TABLE location_product_price_types FORCE ROW LEVEL SECURITY;
+ALTER TABLE location_stock FORCE ROW LEVEL SECURITY;
+ALTER TABLE order_items FORCE ROW LEVEL SECURITY;
+ALTER TABLE orders FORCE ROW LEVEL SECURITY;
+ALTER TABLE payments FORCE ROW LEVEL SECURITY;
+ALTER TABLE pos_payments FORCE ROW LEVEL SECURITY;
+ALTER TABLE pos_sale_items FORCE ROW LEVEL SECURITY;
+ALTER TABLE pos_sales FORCE ROW LEVEL SECURITY;
+ALTER TABLE price_types FORCE ROW LEVEL SECURITY;
+ALTER TABLE product_families FORCE ROW LEVEL SECURITY;
+ALTER TABLE product_price_types FORCE ROW LEVEL SECURITY;
+ALTER TABLE products FORCE ROW LEVEL SECURITY;
+ALTER TABLE services FORCE ROW LEVEL SECURITY;
+ALTER TABLE stock_movements FORCE ROW LEVEL SECURITY;
+ALTER TABLE stock_transfers FORCE ROW LEVEL SECURITY;
+ALTER TABLE subscriptions FORCE ROW LEVEL SECURITY;
+ALTER TABLE supplier_payments FORCE ROW LEVEL SECURITY;
+ALTER TABLE suppliers FORCE ROW LEVEL SECURITY;
+ALTER TABLE tenants FORCE ROW LEVEL SECURITY;
+ALTER TABLE user_profiles FORCE ROW LEVEL SECURITY;
+ALTER TABLE watchlist FORCE ROW LEVEL SECURITY;

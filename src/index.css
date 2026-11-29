@@ -1,0 +1,205 @@
+@import "tailwindcss";
+@config "../tailwind.config.js";
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    font-optical-sizing: auto;
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+    font-size: 16px;
+    line-height: 1.6;
+  }
+
+  body {
+    @apply bg-slate-50 text-slate-800;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    font-weight: 400;
+    letter-spacing: -0.004em;
+    line-height: 1.6;
+  }
+
+  /* Warm, friendly, well-proportioned headings using Outfit */
+  h1, h2, h3, h4, h5, h6 {
+    font-family: 'Outfit', 'Plus Jakarta Sans', system-ui, sans-serif;
+    letter-spacing: -0.015em;
+    font-weight: 700;
+    line-height: 1.3;
+    color: #0f172a;
+    text-wrap: balance;
+  }
+
+  /* Natural hierarchy: readable body prose without heavy forced bolding */
+  p, li, dd, figcaption {
+    font-weight: 400;
+    line-height: 1.6;
+  }
+
+  /* Interactive buttons and links remain crisp and easy to scan */
+  button, a {
+    font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+    letter-spacing: -0.003em;
+  }
+
+  /* Table legibility: clear headers and aligned tabular figures */
+  th {
+    font-family: 'Outfit', 'Plus Jakarta Sans', system-ui, sans-serif;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: #475569;
+  }
+
+  td {
+    font-weight: 400;
+    line-height: 1.5;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Crisp monospace for codes, invoice numbers, and SKUs */
+  code, pre, .font-mono {
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.01em;
+  }
+
+  /* Inputs & textareas: comfortable medium weight for effortless reading while typing */
+  input, textarea, select {
+    font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+    font-weight: 500;
+    letter-spacing: -0.003em;
+  }
+
+  input[type="number"] {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Screen-only legibility floor: prevent microscopic 9px-11px text on screen */
+  @media screen {
+    .text-\[9px\], .text-\[10px\] {
+      font-size: 0.75rem !important; /* 12px minimum */
+      line-height: 1.45 !important;
+      font-weight: 500;
+    }
+    .text-\[11px\] {
+      font-size: 0.78125rem !important; /* 12.5px */
+      line-height: 1.45 !important;
+      font-weight: 500;
+    }
+  }
+
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  ::-webkit-scrollbar-track {
+    @apply bg-slate-100 rounded-full;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    @apply rounded-full bg-slate-300;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    @apply bg-slate-400;
+  }
+
+  /* Thin scrollbar for cart table */
+  .cart-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(203 213 225) transparent;
+  }
+  .cart-scroll::-webkit-scrollbar {
+    width: 6px;
+  }
+  .cart-scroll::-webkit-scrollbar-thumb {
+    @apply rounded-full bg-slate-300;
+  }
+  .cart-scroll::-webkit-scrollbar-thumb:hover {
+    @apply bg-blue-400;
+  }
+}
+
+@layer utilities {
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@layer components {
+  /* Friendly, readable form labels (normal case instead of shouting uppercase) */
+  .label {
+    @apply mb-1.5 block text-[13.5px] font-semibold tracking-normal text-slate-700 normal-case;
+    font-family: 'Outfit', 'Plus Jakarta Sans', system-ui, sans-serif;
+  }
+  .input {
+    @apply w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-[15px] font-medium text-slate-900 placeholder-slate-400 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20;
+    line-height: 1.5;
+  }
+  /* Keep autofilled inputs readable (Chrome paints a dark blue background otherwise) */
+  .input:-webkit-autofill,
+  .input:-webkit-autofill:hover,
+  .input:-webkit-autofill:focus {
+    -webkit-text-fill-color: #0f172a;
+    -webkit-box-shadow: 0 0 0 1000px #ffffff inset;
+    caret-color: #0f172a;
+    transition: background-color 9999s ease-in-out 0s;
+  }
+  select.input {
+    @apply cursor-pointer;
+  }
+}
+
+/* ── Print styles ─────────────────────────────────────── */
+@media print {
+  /* Default A4 page; receipt mode injects its own @page override */
+  @page { size: A4 portrait; margin: 12mm 15mm; }
+
+  /* Hide everything that isn't the print area */
+  body > * { visibility: hidden; }
+  #invoice-print, #invoice-print *,
+  #receipt-print, #receipt-print *,
+  #delivery-print, #delivery-print *,
+  #delivery-receipt-print, #delivery-receipt-print *,
+  #statement-print, #statement-print * { visibility: visible; }
+
+  /* A4 invoice + delivery layout */
+  #invoice-print, #delivery-print, #statement-print {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    border: none !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    overflow: visible;
+  }
+
+  /* Thermal receipt layout (80mm) */
+  #receipt-print, #delivery-receipt-print {
+    position: fixed;
+    inset: 0;
+    width: 80mm;
+    margin: 0 auto;
+    border: none !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    overflow: visible;
+    font-size: 11px;
+  }
+  #receipt-print .p-4 { padding: 4mm 2mm !important; }
+  #delivery-receipt-print .px-4 { padding-left: 2mm !important; padding-right: 2mm !important; }
+
+  .no-print { display: none !important; }
+
+  .page-break-before { page-break-before: always; }
+
+  /* Print template pages have their own padding */
+  .inv-doc, .bl-doc, .inv-contract {
+    width: auto !important;
+    min-height: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "StockLite",
+  "description": "Facturation, caisse, stock et comptabilité pour votre entreprise",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
