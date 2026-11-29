@@ -4,16 +4,34 @@ import {
   PlusCircle,
   Eye,
   CheckCircle2,
-  FileText,
+  Receipt,
   Loader2,
   Trash2,
   Plus,
   Printer,
+  LockOpen,
+  AlertTriangle,
 } from 'lucide-react';
-import type { CompanySettings, Order, OrderStatus, Product, ProductFamily } from '../types';
+import type {
+  Caisse,
+  CompanySettings,
+  Order,
+  OrderStatus,
+  PaymentMethod,
+  PosSale,
+  Product,
+  ProductFamily,
+  SalesLocation,
+} from '../types';
 import { ORDER_STATUS_LABELS } from '../types';
 import type { Route } from '../App';
+import type { CaisseWithUser } from '../hooks/useCaisses';
+import type { TenderInput } from '../hooks/usePosSales';
 import { KitchenDispatchModal } from './KitchenDispatchModal';
+import {
+  ConvertOrderToReceiptModal,
+  OpenCaisseQuickModal,
+} from './ConvertOrderToReceiptModal';
 
 interface OrdersPageProps {
   orders: Order[];
@@ -21,17 +39,28 @@ interface OrdersPageProps {
   families: ProductFamily[];
   settings: CompanySettings | null;
   onNavigate: (r: Route) => void;
-  onValidate: (id: string) => Promise<void>;
-  onConvert: (id: string) => Promise<void>;
+  onValidate: (id: string, caisseOverride?: Caisse) => Promise<PosSale | null>;
+  onConvertToReceipt: (
+    orderId: string,
+    payload: { caisse_id: string; tenders: TenderInput[]; notes?: string },
+  ) => Promise<PosSale | null>;
+  onUpdateSalePaymentMethod?: (saleId: string, method: PaymentMethod, reference?: string) => Promise<void>;
   onDelete?: (id: string) => Promise<void>;
   onMarkItemsPrinted?: (itemIds: string[]) => Promise<void>;
   canValidate: boolean;
+  activeCaisse: Caisse | null;
+  openCaisses: CaisseWithUser[];
+  onOpenCaisse: (input: { opening_amount?: number; notes?: string; location_id?: string | null }) => Promise<Caisse>;
+  locations: SalesLocation[];
+  activeLocationId: string | null;
 }
 
 const STATUSES: OrderStatus[] = ['brouillon', 'validee', 'convertie', 'annulee'];
 
 function fmt(n: number) {
-  return new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'XOF', maximumFractionDigits: 0 }).format(n);
+  return new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'XOF', maximumFractionDigits: 0 })
+    .format(n)
+    .replace(/[\u202F\u00A0]/g, ' ');
 }
 
 const STATUS_STYLES: Record<OrderStatus, string> = {
@@ -48,18 +77,50 @@ export function OrdersPage({
   settings,
   onNavigate,
   onValidate,
-  onConvert,
+  onConvertToReceipt,
+  onUpdateSalePaymentMethod,
   onDelete,
   onMarkItemsPrinted,
   canValidate,
+  activeCaisse,
+  openCaisses,
+  onOpenCaisse,
+  locations,
+  activeLocationId,
 }: OrdersPageProps) {
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<OrderStatus | 'all'>('all');
-  const [convertingId, setConvertingId] = useState<string | null>(null);
   const [validatingId, setValidatingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [dispatchOrderId, setDispatchOrderId] = useState<string | null>(null);
+  const [convertOrderId, setConvertOrderId] = useState<string | null>(null);
+  const [autoReceiptModal, setAutoReceiptModal] = useState<{ order: Order; sale: PosSale } | null>(null);
+  const [openCaissePrompt, setOpenCaissePrompt] = useState<{
+    reason?: string;
+    pendingAction?: { type: 'validate' | 'convert'; orderId: string };
+  } | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const currency = settings?.currency ?? 'FCFA';
+  const hasAnyOpenCaisse = Boolean(activeCaisse) || openCaisses.length > 0;
+
+  function getOpenCaissesForOrder(order: Order): CaisseWithUser[] {
+    const matching = openCaisses.filter(
+      c => !order.location_id || !c.location_id || c.location_id === order.location_id,
+    );
+    if (activeCaisse && !matching.some(c => c.id === activeCaisse.id)) {
+      return [activeCaisse as CaisseWithUser, ...matching];
+    }
+    return matching;
+  }
+
+  function hasOpenCaisseForOrder(order: Order): boolean {
+    if (activeCaisse && (!order.location_id || !activeCaisse.location_id || activeCaisse.location_id === order.location_id)) {
+      return true;
+    }
+    return getOpenCaissesForOrder(order).length > 0;
+  }
 
   const filtered = orders.filter(o => {
     const matchStatus = statusFilter === 'all' || o.status === statusFilter;
@@ -71,23 +132,40 @@ export function OrdersPage({
 
   const totalFiltered = filtered.reduce((s, o) => s + o.total, 0);
   const dispatchOrder = dispatchOrderId ? orders.find(o => o.id === dispatchOrderId) ?? null : null;
+  const convertOrder = convertOrderId ? orders.find(o => o.id === convertOrderId) ?? null : null;
 
-  async function handleValidate(id: string) {
-    setValidatingId(id);
+  async function handleValidate(order: Order, caisseOverride?: Caisse) {
+    setActionError(null);
+    if (!caisseOverride && !hasOpenCaisseForOrder(order)) {
+      setOpenCaissePrompt({
+        reason: `Une caisse doit être ouverte avant de valider la commande ${order.order_number} (elle sera automatiquement convertie en reçu de caisse).`,
+        pendingAction: { type: 'validate', orderId: order.id },
+      });
+      return;
+    }
+    setValidatingId(order.id);
     try {
-      await onValidate(id);
+      const sale = await onValidate(order.id, caisseOverride);
+      if (sale) {
+        setAutoReceiptModal({ order, sale });
+      }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Erreur lors de la validation de la commande.');
     } finally {
       setValidatingId(null);
     }
   }
 
-  async function handleConvert(id: string) {
-    setConvertingId(id);
-    try {
-      await onConvert(id);
-    } finally {
-      setConvertingId(null);
+  function handleOpenConvert(order: Order) {
+    setActionError(null);
+    if (!hasOpenCaisseForOrder(order)) {
+      setOpenCaissePrompt({
+        reason: `Ouvrez une caisse pour convertir la commande ${order.order_number} en reçu de caisse.`,
+        pendingAction: { type: 'convert', orderId: order.id },
+      });
+      return;
     }
+    setConvertOrderId(order.id);
   }
 
   async function handleDelete(id: string) {
@@ -103,11 +181,11 @@ export function OrdersPage({
 
   return (
     <div className="space-y-5">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-lg font-bold text-gray-900">Commandes</h1>
           <p className="text-sm text-gray-400">
-            {orders.length} commande{orders.length > 1 ? 's' : ''} · Envoi automatique par imprimante (Bar, Cuisine, Pâtisserie…)
+            {orders.length} commande{orders.length > 1 ? 's' : ''} · Envoi par imprimante et encaissement en reçu de caisse
           </p>
         </div>
         <button
@@ -117,6 +195,58 @@ export function OrdersPage({
           <PlusCircle className="h-4 w-4" /> Nouvelle commande
         </button>
       </div>
+
+      {/* Caisse status banner */}
+      {hasAnyOpenCaisse ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-900">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+            <span>
+              <strong>Caisse ouverte</strong>
+              {activeCaisse?.opened_at
+                ? ` depuis ${new Date(activeCaisse.opened_at).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`
+                : openCaisses.length > 0
+                  ? ` (${openCaisses.length} caisse${openCaisses.length > 1 ? 's' : ''} active${openCaisses.length > 1 ? 's' : ''})`
+                  : ''}
+              {' '}— la validation d'une commande la convertit automatiquement en reçu de caisse.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate({ page: 'pos' })}
+            className="font-semibold text-emerald-700 hover:text-emerald-900 hover:underline"
+          >
+            Aller à la caisse
+          </button>
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950">
+          <div className="flex items-center gap-2.5">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+            <span>
+              <strong>Caisse fermée :</strong> une caisse doit être ouverte avant de valider une commande et la convertir en reçu de caisse.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              setOpenCaissePrompt({
+                reason: 'Ouvrez une caisse pour pouvoir valider vos commandes et émettre les reçus de caisse.',
+              })
+            }
+            className="flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-500 transition"
+          >
+            <LockOpen className="h-3.5 w-3.5" />
+            Ouvrir la caisse
+          </button>
+        </div>
+      )}
+
+      {actionError && (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-700">
+          {actionError}
+        </div>
+      )}
 
       {/* Filters */}
       <div className="flex flex-wrap gap-2">
@@ -169,6 +299,7 @@ export function OrdersPage({
                   {filtered.map(o => {
                     const unprintedCount = (o.items ?? []).filter(i => !i.printed_at).length;
                     const canAddItems = o.status === 'brouillon' || o.status === 'validee';
+                    const caisseReady = hasOpenCaisseForOrder(o);
                     return (
                       <tr key={o.id} className="group bg-white hover:bg-gray-50">
                         <td className="px-4 py-3 pl-5 font-mono text-xs font-semibold text-blue-600">
@@ -216,24 +347,37 @@ export function OrdersPage({
                             )}
                             {o.status === 'brouillon' && canValidate && (
                               <button
-                                onClick={() => handleValidate(o.id)}
+                                onClick={() => void handleValidate(o)}
                                 disabled={validatingId === o.id}
-                                className="flex items-center gap-1 rounded-md bg-blue-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-blue-500 transition disabled:opacity-50"
-                                title="Valider la commande"
+                                className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold transition disabled:opacity-50 ${
+                                  caisseReady
+                                    ? 'bg-blue-600 text-white hover:bg-blue-500'
+                                    : 'border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                                }`}
+                                title={
+                                  caisseReady
+                                    ? 'Valider la commande'
+                                    : 'Ouvrir une caisse avant de valider la commande'
+                                }
                               >
-                                {validatingId === o.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+                                {validatingId === o.id ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : caisseReady ? (
+                                  <CheckCircle2 className="h-3.5 w-3.5" />
+                                ) : (
+                                  <LockOpen className="h-3.5 w-3.5" />
+                                )}
                                 Valider
                               </button>
                             )}
                             {o.status === 'validee' && (
                               <button
-                                onClick={() => handleConvert(o.id)}
-                                disabled={convertingId === o.id}
-                                className="flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-500 transition disabled:opacity-50"
-                                title="Convertir en facture"
+                                onClick={() => handleOpenConvert(o)}
+                                className="flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-500 transition"
+                                title="Convertir en reçu de caisse"
                               >
-                                {convertingId === o.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileText className="h-3.5 w-3.5" />}
-                                Facturer
+                                <Receipt className="h-3.5 w-3.5" />
+                                Reçu caisse
                               </button>
                             )}
                             {o.status === 'brouillon' && onDelete && (
@@ -297,6 +441,65 @@ export function OrdersPage({
           settings={settings}
           onMarkItemsPrinted={onMarkItemsPrinted}
           onClose={() => setDispatchOrderId(null)}
+        />
+      )}
+
+      {/* Open caisse modal when trying to validate/convert without an open caisse */}
+      {openCaissePrompt && (
+        <OpenCaisseQuickModal
+          reason={openCaissePrompt.reason}
+          currency={currency}
+          locations={locations}
+          defaultLocationId={
+            (openCaissePrompt.pendingAction
+              ? orders.find(o => o.id === openCaissePrompt.pendingAction?.orderId)?.location_id
+              : null) ?? activeLocationId
+          }
+          onOpenCaisse={onOpenCaisse}
+          onSuccess={caisse => {
+            const pending = openCaissePrompt.pendingAction;
+            setOpenCaissePrompt(null);
+            if (!pending) return;
+            const target = orders.find(o => o.id === pending.orderId);
+            if (!target) return;
+            if (pending.type === 'validate') {
+              void handleValidate(target, caisse);
+            } else if (pending.type === 'convert') {
+              setConvertOrderId(target.id);
+            }
+          }}
+          onClose={() => setOpenCaissePrompt(null)}
+        />
+      )}
+
+      {/* Convert validated order to POS cash receipt modal */}
+      {convertOrder && (
+        <ConvertOrderToReceiptModal
+          order={convertOrder}
+          activeCaisse={activeCaisse}
+          openCaisses={getOpenCaissesForOrder(convertOrder)}
+          settings={settings}
+          products={products}
+          onConvert={onConvertToReceipt}
+          onUpdatePaymentMethod={onUpdateSalePaymentMethod}
+          onOpenPos={() => onNavigate({ page: 'pos' })}
+          onClose={() => setConvertOrderId(null)}
+        />
+      )}
+
+      {/* Automatically created cash receipt modal right after validating a draft order */}
+      {autoReceiptModal && (
+        <ConvertOrderToReceiptModal
+          order={autoReceiptModal.order}
+          activeCaisse={activeCaisse}
+          openCaisses={getOpenCaissesForOrder(autoReceiptModal.order)}
+          settings={settings}
+          products={products}
+          initialSale={autoReceiptModal.sale}
+          onConvert={onConvertToReceipt}
+          onUpdatePaymentMethod={onUpdateSalePaymentMethod}
+          onOpenPos={() => onNavigate({ page: 'pos' })}
+          onClose={() => setAutoReceiptModal(null)}
         />
       )}
     </div>

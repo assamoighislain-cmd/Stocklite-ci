@@ -128,18 +128,37 @@ export async function exportHtmlToPdf(html: string, filename: string, format: Pr
   iframe.style.border = 'none';
   document.body.appendChild(iframe);
 
-  const doc = iframe.contentDocument;
-  if (!doc) { iframe.remove(); return; }
-  doc.open();
-  doc.write(fullHtml);
-  doc.close();
+  try {
+    const doc = iframe.contentDocument;
+    if (!doc) return;
+    doc.open();
+    doc.write(fullHtml);
+    doc.close();
 
-  await new Promise(r => setTimeout(r, 400));
+    // Wait for layout & any embedded images (with a safe timeout)
+    const imgs = Array.from(doc.querySelectorAll('img'));
+    if (imgs.length > 0) {
+      await Promise.race([
+        Promise.all(
+          imgs.map(img =>
+            img.complete
+              ? Promise.resolve()
+              : new Promise<void>(resolve => {
+                  img.onload = () => resolve();
+                  img.onerror = () => resolve();
+                }),
+          ),
+        ),
+        new Promise<void>(r => setTimeout(r, 2000)),
+      ]);
+    }
+    await new Promise(r => setTimeout(r, 300));
 
-  const target = doc.body;
-  if (target) {
-    await exportElementToPdf(target, filename, format);
+    const target = doc.body;
+    if (target) {
+      await exportElementToPdf(target, filename, format);
+    }
+  } finally {
+    iframe.remove();
   }
-
-  iframe.remove();
 }

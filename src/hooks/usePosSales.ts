@@ -27,6 +27,7 @@ export interface CreateSaleInput {
   customer_id: string | null;
   commercial_id: string | null;
   caisse_id: string | null;
+  location_id?: string | null;
   items: CartItemInput[];
   tenders: TenderInput[];
   discount_pct: number;
@@ -126,7 +127,8 @@ export function usePosSales(locationId?: string | null, tenantId?: string | null
   useEffect(() => { void fetchSales(); }, [fetchSales]);
 
   async function createSale(input: CreateSaleInput): Promise<PosSale> {
-    if (!locationId) throw new Error('Aucune boutique rattachée. Une vente doit obligatoirement être effectuée dans une boutique.');
+    const effectiveLocationId = input.location_id ?? locationId ?? null;
+    if (!effectiveLocationId) throw new Error('Aucune boutique rattachée. Une vente doit obligatoirement être effectuée dans une boutique.');
     const subtotal = input.items.reduce((s, i) => s + i.quantity * i.unit_price, 0);
     const discount_amount = Math.min(Math.round((input.discount_amount ?? 0) * 100) / 100, subtotal);
     const afterDiscount = subtotal - discount_amount;
@@ -145,7 +147,7 @@ export function usePosSales(locationId?: string | null, tenantId?: string | null
         createdAt: now,
         status: 'pending',
         tenantId: tenantId ?? null,
-        locationId: locationId ?? null,
+        locationId: effectiveLocationId,
       };
       await queueSale(queued);
       await decrementCachedStock(input.items.map(i => ({ product_id: i.product_id, quantity: i.quantity })));
@@ -165,7 +167,7 @@ export function usePosSales(locationId?: string | null, tenantId?: string | null
 
       const localSale = {
         id: saleId, sale_number: saleNumber, customer_id: input.customer_id,
-        user_id: null, caisse_id: input.caisse_id ?? null, location_id: locationId,
+        user_id: null, caisse_id: input.caisse_id ?? null, location_id: effectiveLocationId,
         subtotal, discount_pct: input.discount_pct, discount_amount,
         tax_rate: input.tax_rate, tax_amount, total, notes: input.notes,
         created_at: now,
@@ -196,7 +198,7 @@ export function usePosSales(locationId?: string | null, tenantId?: string | null
       const { error } = await supabase.from('pos_sales').insert({
         id: saleId, sale_number: saleNumber, customer_id: input.customer_id,
         commercial_id: input.commercial_id, user_id: userId,
-        caisse_id: input.caisse_id ?? null, location_id: locationId,
+        caisse_id: input.caisse_id ?? null, location_id: effectiveLocationId,
         subtotal, discount_pct: input.discount_pct, discount_amount,
         tax_rate: input.tax_rate, tax_amount, total, notes: input.notes,
         created_at: now, updated_at: now,
@@ -242,13 +244,13 @@ export function usePosSales(locationId?: string | null, tenantId?: string | null
         .from('location_stock')
         .select('*')
         .eq('product_id', item.product_id)
-        .eq('location_id', locationId)
+        .eq('location_id', effectiveLocationId)
         .maybeSingle();
-      const lsId = (ls?.id as string | undefined) ?? `${item.product_id}_${locationId}`;
+      const lsId = (ls?.id as string | undefined) ?? `${item.product_id}_${effectiveLocationId}`;
       const current = Number(ls?.stock_quantity ?? 0);
       const newQty = Math.max(0, current - item.quantity);
       await supabase.from('location_stock').upsert({
-        id: lsId, product_id: item.product_id, location_id: locationId,
+        id: lsId, product_id: item.product_id, location_id: effectiveLocationId,
         stock_quantity: newQty, stock_min: ls?.stock_min ?? 0,
         price: ls?.price ?? null, updated_at: now,
       }, { onConflict: 'product_id,location_id' });
@@ -257,7 +259,7 @@ export function usePosSales(locationId?: string | null, tenantId?: string | null
       await supabase.from('stock_movements').insert({
         id: mvId, product_id: item.product_id, type: 'vente',
         quantity: item.quantity, unit_cost: item.unit_price,
-        reference: saleNumber, notes: '', location_id: locationId,
+        reference: saleNumber, notes: '', location_id: effectiveLocationId,
         created_at: now, updated_at: now,
       });
     }
@@ -266,7 +268,7 @@ export function usePosSales(locationId?: string | null, tenantId?: string | null
     await fetchSales();
     return {
       id: saleId, sale_number: saleNumber, customer_id: input.customer_id,
-      user_id: userId, caisse_id: input.caisse_id ?? null,
+      user_id: userId, caisse_id: input.caisse_id ?? null, location_id: effectiveLocationId,
       subtotal, discount_pct: input.discount_pct, discount_amount,
       tax_rate: input.tax_rate, tax_amount, total, notes: input.notes,
       created_at: now,
@@ -365,5 +367,46 @@ export function usePosSales(locationId?: string | null, tenantId?: string | null
     await fetchSales();
   }
 
-  return { sales, loading, fetchSales, createSale, pendingCount, queuedSales, manualSync, cancelQueuedSale, deleteSale, returnSaleItems };
+  async function updateSalePaymentMethod(
+    saleId: string,
+    method: PaymentMethod,
+    reference = '',
+  ): Promise<void> {
+    const now = new Date().toISOString();
+    setSales(prev =>
+      prev.map(s =>
+        s.id === saleId
+          ? {
+              ...s,
+              payments: (s.payments ?? []).map((p, idx) =>
+                idx === 0 ? { ...p, method, reference } : p,
+              ),
+            }
+          : s,
+      ),
+    );
+    if (typeof navigator !== 'undefined' && navigator.onLine) {
+      const { error } = await supabase
+        .from('pos_payments')
+        .update({ method, reference, updated_at: now })
+        .eq('sale_id', saleId);
+      if (error) throw new Error(translateError(error.message));
+      broadcastTabSync({ type: 'data-mutated', domains: ['posSales'], timestamp: Date.now() });
+      await fetchSales();
+    }
+  }
+
+  return {
+    sales,
+    loading,
+    fetchSales,
+    createSale,
+    updateSalePaymentMethod,
+    pendingCount,
+    queuedSales,
+    manualSync,
+    cancelQueuedSale,
+    deleteSale,
+    returnSaleItems,
+  };
 }

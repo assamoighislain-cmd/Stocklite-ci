@@ -223,53 +223,331 @@ ${bodyHtml}
 </body></html>`;
 }
 
-/**
- * Opens a print popup with the given HTML and triggers the browser print dialog.
- * Uses the shared pagination CSS for proper page breaks.
- */
-export function printDocument(bodyHtml: string, opts: PrintOptions = {}): void {
-  const fullHtml = wrapDocument(bodyHtml, opts);
-  const win = window.open('', '_blank', 'width=900,height=700');
-  if (!win) {
-    // Popup blocked — fallback to iframe print
-    printInIframe(fullHtml);
-    return;
+const DIRECT_PRINT_ROOT_ID = 'stocklite-direct-print-root';
+const DIRECT_PRINT_STYLE_ID = 'stocklite-direct-print-style';
+
+let activePrintCleanup: (() => void) | null = null;
+
+/** Find the matching closing brace index for an opening '{' at `openIndex`. */
+function findMatchingBrace(css: string, openIndex: number): number {
+  let depth = 0;
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = openIndex; i < css.length; i++) {
+    const ch = css[i];
+    if (ch === '\\') {
+      i++;
+      continue;
+    }
+    if (!inDouble && ch === "'") {
+      inSingle = !inSingle;
+      continue;
+    }
+    if (!inSingle && ch === '"') {
+      inDouble = !inDouble;
+      continue;
+    }
+    if (inSingle || inDouble) continue;
+    if (ch === '{') depth++;
+    else if (ch === '}') {
+      depth--;
+      if (depth === 0) return i;
+    }
   }
-  win.document.open();
-  win.document.write(fullHtml);
-  win.document.close();
-  win.onload = () => {
-    setTimeout(() => {
-      try { win.focus(); win.print(); } catch { /* ignore */ }
-    }, 250);
-  };
+  return css.length - 1;
 }
 
 /**
- * Prints an HTML document inside a hidden iframe (used when popups are blocked
- * or for the POS thermal printer flow).
+ * Processes top-level CSS at-rules matching `headerRegex`.
+ * - 'strip': removes matching blocks.
+ * - 'unwrap': replaces matching blocks with their inner CSS rules.
+ * - 'extract': removes matching blocks and collects them.
+ */
+function processAtRuleBlocks(
+  css: string,
+  headerRegex: RegExp,
+  mode: 'strip' | 'unwrap' | 'extract',
+): { css: string; extracted: string[] } {
+  const extracted: string[] = [];
+  let result = '';
+  let cursor = 0;
+
+  while (cursor < css.length) {
+    headerRegex.lastIndex = cursor;
+    const match = headerRegex.exec(css);
+    if (!match) {
+      result += css.slice(cursor);
+      break;
+    }
+    const startIdx = match.index;
+    const openBraceIdx = css.indexOf('{', startIdx);
+    if (openBraceIdx === -1) {
+      result += css.slice(cursor);
+      break;
+    }
+    const closeBraceIdx = findMatchingBrace(css, openBraceIdx);
+    result += css.slice(cursor, startIdx);
+    const fullBlock = css.slice(startIdx, closeBraceIdx + 1);
+    const innerContent = css.slice(openBraceIdx + 1, closeBraceIdx);
+
+    if (mode === 'unwrap') {
+      result += '\n' + innerContent + '\n';
+    } else if (mode === 'extract') {
+      extracted.push(fullBlock);
+    }
+    cursor = closeBraceIdx + 1;
+  }
+
+  return { css: result, extracted };
+}
+
+/** Split a CSS selector list by top-level commas (ignoring commas inside () or []). */
+function splitSelectors(selectorList: string): string[] {
+  const parts: string[] = [];
+  let current = '';
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  for (let i = 0; i < selectorList.length; i++) {
+    const ch = selectorList[i];
+    if (ch === '(') parenDepth++;
+    else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+    else if (ch === '[') bracketDepth++;
+    else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+    else if (ch === ',' && parenDepth === 0 && bracketDepth === 0) {
+      parts.push(current);
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  if (current) parts.push(current);
+  return parts;
+}
+
+/** Scopes CSS rules inside `rootSelector` so print styles apply exclusively to the print container. */
+function scopePrintCss(css: string, rootSelector: string): string {
+  let out = '';
+  let i = 0;
+  const len = css.length;
+
+  while (i < len) {
+    while (i < len && /\s/.test(css[i])) i++;
+    if (i >= len) break;
+
+    if (css[i] === '@') {
+      const nextBrace = css.indexOf('{', i);
+      const nextSemi = css.indexOf(';', i);
+      if (nextSemi !== -1 && (nextBrace === -1 || nextSemi < nextBrace)) {
+        out += css.slice(i, nextSemi + 1) + '\n';
+        i = nextSemi + 1;
+        continue;
+      }
+      if (nextBrace !== -1) {
+        const closeBrace = findMatchingBrace(css, nextBrace);
+        out += css.slice(i, closeBrace + 1) + '\n';
+        i = closeBrace + 1;
+        continue;
+      }
+      break;
+    }
+
+    const openBrace = css.indexOf('{', i);
+    if (openBrace === -1) break;
+    const closeBrace = findMatchingBrace(css, openBrace);
+    const selectorText = css.slice(i, openBrace).trim();
+    const declarations = css.slice(openBrace + 1, closeBrace);
+
+    if (selectorText) {
+      const scopedSet = new Set<string>();
+      for (const rawSel of splitSelectors(selectorText)) {
+        const sel = rawSel.trim();
+        if (!sel) continue;
+        if (/^(html|body|:root)$/i.test(sel)) {
+          scopedSet.add(rootSelector);
+        } else if (sel === '*') {
+          scopedSet.add(`${rootSelector} *`);
+        } else if (/^(html|body)\s+/i.test(sel)) {
+          scopedSet.add(`${rootSelector} ${sel.replace(/^(html|body)\s+/i, '')}`);
+        } else if (/^(html|body)([.:#\[])/i.test(sel)) {
+          scopedSet.add(`${rootSelector}${sel.replace(/^(html|body)/i, '')}`);
+        } else {
+          scopedSet.add(`${rootSelector} ${sel}`);
+        }
+      }
+      if (scopedSet.size > 0) {
+        out += `${Array.from(scopedSet).join(', ')} {${declarations}}\n`;
+      }
+    }
+
+    i = closeBrace + 1;
+  }
+
+  return out;
+}
+
+/**
+ * Triggers direct browser printing for a wrapped HTML document.
+ */
+export function printDocument(bodyHtml: string, opts: PrintOptions = {}): void {
+  const fullHtml = wrapDocument(bodyHtml, { ...opts, printOnly: true });
+  printInIframe(fullHtml);
+}
+
+/**
+ * Prints an HTML document directly via the main window (`window.print()`) using
+ * a temporary `@media print` container (`#stocklite-direct-print-root`).
+ * Avoids nested iframe print suppression and popup blockers while preserving
+ * pure-white print output and synchronous user gesture activation.
  */
 export function printInIframe(html: string): void {
-  const iframe = document.createElement('iframe');
-  iframe.style.position = 'fixed';
-  iframe.style.left = '-9999px';
-  iframe.style.top = '0';
-  iframe.style.width = '210mm';
-  iframe.style.height = '297mm';
-  iframe.style.border = 'none';
-  document.body.appendChild(iframe);
-  const doc = iframe.contentDocument;
-  if (!doc) { iframe.remove(); return; }
-  doc.open();
-  doc.write(html);
-  doc.close();
-  iframe.onload = () => {
-    try {
-      iframe.contentWindow?.focus();
-      iframe.contentWindow?.print();
-    } catch { /* ignore */ }
-    setTimeout(() => iframe.remove(), 1000);
+  // Clean up any previous print container before starting a new print job
+  if (activePrintCleanup) {
+    activePrintCleanup();
+  }
+
+  const parsed = new DOMParser().parseFromString(html, 'text/html');
+  const docTitle = parsed.title?.trim() || '';
+  const rawCss = Array.from(parsed.querySelectorAll('style'))
+    .map(el => el.textContent ?? '')
+    .join('\n');
+
+  const isReceipt = /80mm/i.test(rawCss) || Boolean(parsed.querySelector('.doc-page.receipt'));
+
+  // Remove style, script, and screen-only controls from body before cloning into print root
+  parsed.body.querySelectorAll('style, script, .doc-screen-only').forEach(el => el.remove());
+  const bodyHtml = parsed.body.innerHTML;
+
+  // Prepare print-only CSS: drop comments & @media screen, unwrap @media print, extract @page
+  let cleanedCss = rawCss.replace(/\/\*[\s\S]*?\*\//g, '');
+  cleanedCss = processAtRuleBlocks(cleanedCss, /@media\s+screen\b[^{]*/gi, 'strip').css;
+  cleanedCss = processAtRuleBlocks(cleanedCss, /@media\s+print\b[^{]*/gi, 'unwrap').css;
+  const pageExtraction = processAtRuleBlocks(cleanedCss, /@page\b[^{]*/gi, 'extract');
+  cleanedCss = pageExtraction.css;
+
+  const pageRule =
+    pageExtraction.extracted.length > 0
+      ? pageExtraction.extracted[pageExtraction.extracted.length - 1]
+      : isReceipt
+        ? '@page { size: 80mm auto; margin: 0; }'
+        : '@page { size: A4; margin: 14mm 12mm 16mm 12mm; }';
+
+  const scopedDocCss = scopePrintCss(cleanedCss, `#${DIRECT_PRINT_ROOT_ID}`);
+
+  const styleEl = document.createElement('style');
+  styleEl.id = DIRECT_PRINT_STYLE_ID;
+  styleEl.textContent = `
+#${DIRECT_PRINT_ROOT_ID} {
+  display: none !important;
+}
+${pageRule}
+@media print {
+${scopedDocCss}
+  html, body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    width: ${isReceipt ? '80mm' : 'auto'} !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  body > *:not(#${DIRECT_PRINT_ROOT_ID}) {
+    display: none !important;
+    visibility: hidden !important;
+  }
+  #${DIRECT_PRINT_ROOT_ID} {
+    display: block !important;
+    visibility: visible !important;
+    position: static !important;
+    width: ${isReceipt ? '80mm' : '100%'} !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: ${isReceipt ? '3mm 4mm 6mm' : '0'} !important;
+    background: #ffffff !important;
+    box-sizing: border-box !important;
+  }
+  #${DIRECT_PRINT_ROOT_ID} * {
+    visibility: visible !important;
+  }
+  #${DIRECT_PRINT_ROOT_ID} .doc-screen-only {
+    display: none !important;
+  }
+}
+`;
+
+  const rootEl = document.createElement('div');
+  rootEl.id = DIRECT_PRINT_ROOT_ID;
+  rootEl.setAttribute('aria-hidden', 'true');
+  rootEl.innerHTML = bodyHtml;
+
+  const previousTitle = document.title;
+  document.head.appendChild(styleEl);
+  document.body.appendChild(rootEl);
+  if (docTitle) {
+    document.title = docTitle;
+  }
+
+  let cleaned = false;
+  let fallbackTimer: number | null = null;
+
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    if (fallbackTimer !== null) {
+      window.clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    }
+    window.removeEventListener('afterprint', cleanup);
+    styleEl.remove();
+    rootEl.remove();
+    if (docTitle && document.title === docTitle) {
+      document.title = previousTitle;
+    }
+    if (activePrintCleanup === cleanup) {
+      activePrintCleanup = null;
+    }
   };
+
+  activePrintCleanup = cleanup;
+  window.addEventListener('afterprint', cleanup, { once: true });
+
+  const executePrint = () => {
+    // Force style/layout flush before invoking the native browser print dialog
+    void rootEl.offsetHeight;
+    try {
+      window.focus();
+      window.print();
+    } catch {
+      /* ignore */
+    }
+    // Generous fallback cleanup in case afterprint does not fire
+    fallbackTimer = window.setTimeout(cleanup, 60000);
+  };
+
+  const pendingImages = Array.from(rootEl.querySelectorAll('img')).filter(img => !img.complete);
+  if (pendingImages.length === 0) {
+    executePrint();
+  } else {
+    let triggered = false;
+    const triggerOnce = () => {
+      if (triggered) return;
+      triggered = true;
+      executePrint();
+    };
+    let remaining = pendingImages.length;
+    const onDone = () => {
+      remaining--;
+      if (remaining <= 0) triggerOnce();
+    };
+    for (const img of pendingImages) {
+      img.addEventListener('load', onDone, { once: true });
+      img.addEventListener('error', onDone, { once: true });
+    }
+    window.setTimeout(triggerOnce, 400);
+  }
 }
 
 /**

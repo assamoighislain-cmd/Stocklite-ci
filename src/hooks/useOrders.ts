@@ -1,7 +1,8 @@
 import { useState, useCallback, useEffect } from 'react';
 import { supabase } from '../lib/supabase';
-import type { Order, OrderItem, OrderStatus, Customer, Commercial } from '../types';
+import type { Order, OrderItem, OrderStatus, Customer, Commercial, PosSale, Product } from '../types';
 import type { CreateInvoiceInput } from './useInvoices';
+import type { CreateSaleInput, TenderInput } from './usePosSales';
 import { translateError } from '../lib/translateError';
 import {
   cacheOrders, getCachedOrders, cacheOrderLocally,
@@ -322,5 +323,79 @@ export function useOrders(locationId?: string | null, tenantId?: string | null) 
     return invoice;
   }
 
-  return { orders, loading, fetchOne, create, update, remove, convertToInvoice, markItemsPrinted, refetch: fetchAll };
+  async function convertToCashReceipt(
+    orderId: string,
+    createSale: (input: CreateSaleInput) => Promise<PosSale>,
+    options: {
+      caisse_id: string;
+      tenders?: TenderInput[];
+      products?: Product[];
+      location_id?: string | null;
+      notes?: string;
+      validateFirst?: boolean;
+    },
+  ): Promise<PosSale | null> {
+    if (!options.caisse_id) {
+      throw new Error('Une caisse doit être ouverte avant de valider une commande et de la convertir en reçu de caisse.');
+    }
+    const ord = await fetchOne(orderId);
+    if (!ord) return null;
+    if (ord.status !== 'validee' && !(options.validateFirst && ord.status === 'brouillon')) {
+      throw new Error('Seule une commande brouillon ou validée peut être convertie en reçu de caisse.');
+    }
+
+    const productCostMap = new Map((options.products ?? []).map(p => [p.id, Number(p.purchase_price ?? 0)]));
+    const noteParts = [
+      `Commande ${ord.order_number}`,
+      options.notes?.trim() || ord.notes?.trim() || '',
+    ].filter(Boolean);
+
+    const tenders: TenderInput[] =
+      options.tenders && options.tenders.length > 0
+        ? options.tenders
+        : [{ method: 'especes', amount: Math.round(ord.total), reference: '' }];
+
+    const saleInput: CreateSaleInput = {
+      customer_id: ord.customer_id || null,
+      commercial_id: ord.commercial_id || null,
+      caisse_id: options.caisse_id,
+      location_id: options.location_id ?? ord.location_id ?? locationId ?? null,
+      items: (ord.items ?? []).map(i => ({
+        product_id: i.product_id,
+        description: i.description,
+        quantity: i.quantity,
+        unit_price: i.unit_price,
+        unit_cost: i.product_id ? (productCostMap.get(i.product_id) ?? 0) : 0,
+      })),
+      tenders,
+      discount_pct: 0,
+      discount_amount: 0,
+      tax_rate: ord.tax_rate,
+      notes: noteParts.join(' · '),
+    };
+
+    const sale = await createSale(saleInput);
+    const receiptNote = [
+      ord.notes?.trim() || '',
+      `Reçu de caisse : ${sale.sale_number}`,
+    ].filter(Boolean).join('\n');
+    await update(orderId, { status: 'convertie', notes: receiptNote });
+    return {
+      ...sale,
+      customer: ord.customer ?? sale.customer,
+    };
+  }
+
+  return {
+    orders,
+    loading,
+    fetchOne,
+    create,
+    update,
+    remove,
+    convertToInvoice,
+    convertToCashReceipt,
+    markItemsPrinted,
+    refetch: fetchAll,
+  };
 }

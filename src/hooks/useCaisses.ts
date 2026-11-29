@@ -102,11 +102,13 @@ export function useCaisses(locationId?: string | null) {
   const openCaisse = useCallback(async (input: {
     opening_amount?: number;
     notes?: string;
+    location_id?: string | null;
   }): Promise<Caisse> => {
     setLoading(true);
     try {
       const now = new Date().toISOString();
       const id = crypto.randomUUID();
+      const resolvedLocationId = input.location_id !== undefined ? input.location_id : (locationId ?? null);
 
       if (!navigator.onLine) {
         let userId: string | null = null;
@@ -119,7 +121,7 @@ export function useCaisses(locationId?: string | null) {
           op: 'caisse',
           createdAt: now,
           status: 'pending',
-          locationId: locationId ?? null,
+          locationId: resolvedLocationId,
           payload: {
             opening_amount: input.opening_amount ?? 0,
             notes: input.notes ?? '',
@@ -127,13 +129,13 @@ export function useCaisses(locationId?: string | null) {
             _id: id,
             _isClose: false,
             _user_id: userId,
-            _location_id: locationId ?? null,
+            _location_id: resolvedLocationId,
           },
         });
         const localCaisse = {
           id,
           user_id: userId,
-          ...(locationId ? { location_id: locationId } : {}),
+          ...(resolvedLocationId ? { location_id: resolvedLocationId } : {}),
           status: 'ouverte' as const,
           opened_at: now,
           opening_amount: input.opening_amount ?? 0,
@@ -155,7 +157,7 @@ export function useCaisses(locationId?: string | null) {
       if (!user) throw new Error('Session expirée — reconnectez-vous.');
       const payload = {
         id, user_id: user.id,
-        ...(locationId ? { location_id: locationId } : {}),
+        ...(resolvedLocationId ? { location_id: resolvedLocationId } : {}),
         status: 'ouverte' as const, opened_at: now,
         opening_amount: input.opening_amount ?? 0, notes: input.notes ?? '',
         created_at: now, updated_at: now,

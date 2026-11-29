@@ -165,7 +165,7 @@ function AppShell({
   } = useApprovisionnement(activeLocationId, effectiveTenantId);
 
   const { invoices, loading: invLoading, fetchOne, create, update, applyPayment, remove: removeInvoice, createCreditNote, refetch: refetchInvoices, returnInvoiceItems } = useInvoices(activeLocationId, effectiveTenantId);
-  const { orders, fetchOne: fetchOneOrder, create: createOrder, update: updateOrder, remove: removeOrder, convertToInvoice, markItemsPrinted, refetch: refetchOrders } = useOrders(activeLocationId, effectiveTenantId);
+  const { orders, fetchOne: fetchOneOrder, create: createOrder, update: updateOrder, remove: removeOrder, convertToCashReceipt, markItemsPrinted, refetch: refetchOrders } = useOrders(activeLocationId, effectiveTenantId);
   const { customers, loading: custLoading, save: saveCustomer, remove: removeCustomer, refetch: refetchCustomers, fetchContacts, saveContact, removeContact } = useCustomers(activeLocationId, effectiveTenantId);
   const { products, save: saveProduct, remove: removeProduct, bulkImport, refetch: refetchProducts, fetchProductLocations, saveProductLocations, fetchProductSuppliers, saveProductSuppliers } = useProducts(activeLocationId, effectiveTenantId);
   const { families, refetch: refetchFamilies, saveFamily, removeFamily } = useProductFamilies(effectiveTenantId);
@@ -174,11 +174,15 @@ function AppShell({
   const activeContract = salesContracts.find(c => c.is_active) ?? null;
   const { fetchForCustomer, record: recordPayment } = usePayments();
   const { fetchForSupplier: fetchSupplierPayments, record: recordSupplierPayment, remove: removeSupplierPayment } = useSupplierPayments(effectiveTenantId);
-  const { sales: posSales, fetchSales, createSale, deleteSale, returnSaleItems } = usePosSales(effectivePosLocationId, effectiveTenantId);
+  const { sales: posSales, fetchSales, createSale, updateSalePaymentMethod, deleteSale, returnSaleItems } = usePosSales(effectivePosLocationId, effectiveTenantId);
   const { movements, loading: movementsLoading, fetchMovements, addMovement, validateInventory } = useStock(activeLocationId);
   const { caisses, activeCaisse, refetch: refetchCaisses, openCaisse, closeCaisse, deleteCaisse } = useCaisses(effectivePosLocationId);
   const { closings, loading: closingsLoading, fetchClosings, computeExpected, computeProductSales, computePosJournal, computeInvoiceJournal, computePaymentSummary, computeCashSummary, saveClosing, caisseId: caisseClosingCaisseId, setCaisseId: setCaisseClosingCaisseId } = useCaisseClosing(effectivePosLocationId, effectiveTenantId);
   const { deconditionings, loading: decondLoading, fetch: fetchDeconditionings, execute: executeDeconditioning } = useDeconditioning(activeLocationId);
+  const openCaissesAll = useMemo(
+    () => caisses.filter(c => c.status === 'ouverte'),
+    [caisses],
+  );
   const myOpenCaisses = useMemo(
     () => caisses.filter(c => c.status === 'ouverte' && c.user_id === activeCaisse?.user_id),
     [caisses, activeCaisse],
@@ -280,6 +284,67 @@ function AppShell({
   async function handleAddMovement(payload: Parameters<typeof addMovement>[0]) {
     await addMovement(payload);
     refetchProducts();
+  }
+
+  async function handleValidateOrder(orderId: string, caisseOverride?: import('./types').Caisse) {
+    const targetOrder = orders.find(o => o.id === orderId) ?? (await fetchOneOrder(orderId));
+    const resolvedCaisse =
+      caisseOverride ??
+      (activeCaisse &&
+      (!targetOrder?.location_id || !activeCaisse.location_id || activeCaisse.location_id === targetOrder.location_id)
+        ? activeCaisse
+        : null) ??
+      openCaissesAll.find(
+        c => !targetOrder?.location_id || !c.location_id || c.location_id === targetOrder.location_id,
+      ) ??
+      null;
+    if (!resolvedCaisse) {
+      throw new Error('Une caisse doit être ouverte avant de valider une commande.');
+    }
+    const resolvedLocId =
+      targetOrder?.location_id ??
+      resolvedCaisse.location_id ??
+      effectivePosLocationId ??
+      activeLocations[0]?.id ??
+      null;
+    const sale = await convertToCashReceipt(orderId, createSale, {
+      caisse_id: resolvedCaisse.id,
+      validateFirst: true,
+      products,
+      location_id: resolvedLocId,
+    });
+    if (sale) {
+      await Promise.all([refetchProducts(), fetchSales()]);
+    }
+    return sale;
+  }
+
+  async function handleConvertOrderToReceipt(
+    orderId: string,
+    payload: { caisse_id: string; tenders: import('./hooks/usePosSales').TenderInput[]; notes?: string },
+  ) {
+    const selectedCaisse =
+      (activeCaisse?.id === payload.caisse_id ? activeCaisse : null) ??
+      openCaissesAll.find(c => c.id === payload.caisse_id) ??
+      null;
+    const targetOrder = orders.find(o => o.id === orderId) ?? (await fetchOneOrder(orderId));
+    const resolvedLocId =
+      targetOrder?.location_id ??
+      selectedCaisse?.location_id ??
+      effectivePosLocationId ??
+      activeLocations[0]?.id ??
+      null;
+    const sale = await convertToCashReceipt(orderId, createSale, {
+      caisse_id: payload.caisse_id,
+      tenders: payload.tenders,
+      notes: payload.notes,
+      products,
+      location_id: resolvedLocId,
+    });
+    if (sale) {
+      await Promise.all([refetchProducts(), fetchSales()]);
+    }
+    return sale;
   }
 
   const isCaissier = profile.role === 'caissier';
@@ -516,13 +581,16 @@ function AppShell({
             families={families}
             settings={settings}
             onNavigate={navigate}
-            canValidate={isAdmin || isGerant}
-            onValidate={async id => { await updateOrder(id, { status: 'validee' }); }}
-            onConvert={async id => {
-              const inv = await convertToInvoice(id, create);
-              if (inv) navigate({ page: 'invoice-detail', id: inv.id });
-            }}
+            canValidate={isAdmin || isGerant || isCaissier}
+            onValidate={handleValidateOrder}
+            onConvertToReceipt={handleConvertOrderToReceipt}
+            onUpdateSalePaymentMethod={updateSalePaymentMethod}
             onMarkItemsPrinted={markItemsPrinted}
+            activeCaisse={activeCaisse}
+            openCaisses={openCaissesAll}
+            onOpenCaisse={openCaisse}
+            locations={isAdmin ? activeLocations : activeLocations.filter(l => l.id === effectivePosLocationId)}
+            activeLocationId={effectivePosLocationId}
             {...(isAdmin || isSuperAdmin ? {
               onDelete: async id => { await removeOrder(id); }
             } : {})}
@@ -555,16 +623,20 @@ function AppShell({
             orderId={route.id}
             fetchOne={fetchOneOrder}
             onNavigate={navigate}
-            canValidate={isAdmin || isGerant}
-            onValidate={async id => { await updateOrder(id, { status: 'validee' }); }}
-            onConvert={async id => {
-              const inv = await convertToInvoice(id, create);
-              if (inv) navigate({ page: 'invoice-detail', id: inv.id });
-            }}
+            canValidate={isAdmin || isGerant || isCaissier}
+            onValidate={handleValidateOrder}
+            onConvertToReceipt={handleConvertOrderToReceipt}
+            onUpdateSalePaymentMethod={updateSalePaymentMethod}
             families={families}
             products={products}
             settings={settings}
             onMarkItemsPrinted={markItemsPrinted}
+            activeCaisse={activeCaisse}
+            openCaisses={openCaissesAll}
+            onOpenCaisse={openCaisse}
+            locations={isAdmin ? activeLocations : activeLocations.filter(l => l.id === effectivePosLocationId)}
+            activeLocationId={effectivePosLocationId}
+            posSales={posSales}
           />
         );
 

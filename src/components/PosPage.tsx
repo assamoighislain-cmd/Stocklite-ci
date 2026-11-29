@@ -848,31 +848,8 @@ export function PosPage({ posSales, products, customers, settings, families, com
     await submitSale();
   }
 
-  function printHtmlInIframe(html: string) {
-    const iframe = document.createElement('iframe');
-    iframe.style.position = 'fixed';
-    iframe.style.right = '0';
-    iframe.style.bottom = '0';
-    iframe.style.width = '0';
-    iframe.style.height = '0';
-    iframe.style.border = '0';
-    document.body.appendChild(iframe);
-    const doc = iframe.contentWindow?.document;
-    if (!doc) { iframe.remove(); return; }
-    doc.open();
-    doc.write(html);
-    doc.close();
-    iframe.onload = () => {
-      try {
-        iframe.contentWindow?.focus();
-        iframe.contentWindow?.print();
-      } catch { /* ignore */ }
-      setTimeout(() => iframe.remove(), 1000);
-    };
-  }
-
   function printReceipt(sale: PosSale) {
-    printHtmlInIframe(buildReceiptHtml(sale, settings, products));
+    printInIframe(buildReceiptHtml(sale, settings, products));
 
     const printerNames = new Set<string>();
     for (const item of (sale.items ?? [])) {
@@ -886,7 +863,7 @@ export function PosPage({ posSales, products, customers, settings, families, com
     for (const pn of printerNames) {
       const html = buildOrderTicketHtml(sale, settings, pn, families, products);
       if (!html) continue;
-      setTimeout(() => printHtmlInIframe(html), delay);
+      setTimeout(() => printInIframe(html), delay);
       delay += 800;
     }
   }
