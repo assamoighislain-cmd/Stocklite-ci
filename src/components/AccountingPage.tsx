@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -200,8 +200,10 @@ export function AccountingPage({ settings, locationId }: AccountingPageProps) {
     [periodMode, year, month],
   );
 
+  const hasLoadedRef = useRef(false);
+
   const loadData = useCallback(async () => {
-    setLoading(true);
+    if (!hasLoadedRef.current) setLoading(true);
     try {
       const [dataset, bars] = await Promise.all([
         fetchSyscohadaDataset(period.end),
@@ -213,6 +215,7 @@ export function AccountingPage({ settings, locationId }: AccountingPageProps) {
     } catch (err) {
       console.error('[syscohada] load failed:', err instanceof Error ? err.message : err);
     } finally {
+      hasLoadedRef.current = true;
       setLoading(false);
     }
   }, [fetchSyscohadaDataset, computeMonthlyTrend, period.end]);

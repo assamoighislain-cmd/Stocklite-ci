@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { ArrowLeft, Printer, Pencil, Send, ShieldCheck, Loader2, QrCode, Wallet, Plus, Trash2, Trash, Receipt, Ban, FileDown, FileType, Package, RotateCcw } from 'lucide-react';
 import QRCode from 'qrcode';
 import type { Invoice, CompanySettings, Payment, PaymentMethod, SalesContract } from '../types';
@@ -161,9 +161,14 @@ export function InvoiceDetail({ invoiceId, settings, activeContract, fetchOne, o
     }
   }
 
+  const loadedInvoiceIdRef = useRef<string | null>(null);
+
   const load = useCallback(async () => {
-    setLoading(true);
+    if (loadedInvoiceIdRef.current !== invoiceId) {
+      setLoading(true);
+    }
     const inv = await fetchOne(invoiceId);
+    loadedInvoiceIdRef.current = invoiceId;
     setInvoice(inv);
     setLoading(false);
     if (inv) {

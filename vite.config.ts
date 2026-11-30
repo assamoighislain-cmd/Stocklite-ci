@@ -33,7 +33,7 @@ export default defineConfig(({mode}) => {
       react(),
       tailwindcss(),
       VitePWA({
-        registerType: 'autoUpdate',
+        registerType: 'prompt',
         includeAssets: [
           'favicon.png',
           'icons/icon-180x180.png',
@@ -63,8 +63,6 @@ export default defineConfig(({mode}) => {
           ],
         },
         workbox: {
-          skipWaiting: true,
-          clientsClaim: true,
           cleanupOutdatedCaches: true,
           globPatterns: ['**/*.{js,css,html,png,svg,ico,woff2}'],
           globIgnores: ['**/dev-sw.js'],

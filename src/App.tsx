@@ -1120,22 +1120,31 @@ export default function App() {
   const { session, profile, loading, signIn, signUp, signOut, refreshProfile } = useAuth();
   const [tenantInfo, setTenantInfo] = useState<{ name: string; license_expires_at: string | null } | null>(null);
 
+  const profileId = profile?.id ?? null;
+  const profileRole = profile?.role ?? null;
+  const profileTenantId = profile?.tenant_id ?? null;
+
   useEffect(() => {
-    if (!profile || profile.role === 'super_admin' || !profile.tenant_id) {
-      setTenantInfo(null);
+    if (!profileId || profileRole === 'super_admin' || !profileTenantId) {
+      setTenantInfo(prev => (prev === null ? prev : null));
       return;
     }
-    Promise.resolve(supabase.from('tenants').select('name, license_expires_at').eq('id', profile.tenant_id).maybeSingle())
+    Promise.resolve(supabase.from('tenants').select('name, license_expires_at').eq('id', profileTenantId).maybeSingle())
       .then(async ({ data }) => {
         const info = data as { name: string; license_expires_at: string | null } | null;
-        setTenantInfo(info);
+        setTenantInfo(prev =>
+          prev?.name === info?.name && prev?.license_expires_at === info?.license_expires_at ? prev : info,
+        );
         if (info) await cacheMeta('tenant_info', info);
       })
       .catch(async () => {
         const cached = await getCachedMeta<{ name: string; license_expires_at: string | null }>('tenant_info');
-        setTenantInfo(cached ?? null);
+        const next = cached ?? null;
+        setTenantInfo(prev =>
+          prev?.name === next?.name && prev?.license_expires_at === next?.license_expires_at ? prev : next,
+        );
       });
-  }, [profile]);
+  }, [profileId, profileRole, profileTenantId]);
 
   if (loading) {
     return (

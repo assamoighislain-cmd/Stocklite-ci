@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { supabase } from '../lib/supabase';
 import type { Tenant, Subscription, LicensePlan, UserStatus } from '../types';
 import { translateError } from '../lib/translateError';
@@ -19,14 +19,16 @@ export function useTenants() {
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
   const [plans, setPlans] = useState<LicensePlan[]>([]);
   const [loading, setLoading] = useState(true);
+  const hasLoadedRef = useRef(false);
 
   const fetchTenants = useCallback(async () => {
-    setLoading(true);
+    if (!hasLoadedRef.current) setLoading(true);
     const { data } = await supabase
       .from('tenants')
       .select('*')
       .order('created_at', { ascending: false });
     setTenants((data ?? []) as Tenant[]);
+    hasLoadedRef.current = true;
     setLoading(false);
   }, []);
 

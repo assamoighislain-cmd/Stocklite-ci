@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { supabase } from '../lib/supabase';
 import type { UserProfile, UserRole, UserStatus } from '../types';
 import { translateError } from '../lib/translateError';
@@ -7,9 +7,10 @@ export function useAdminUsers() {
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const hasLoadedRef = useRef(false);
 
   const fetchUsers = useCallback(async () => {
-    setLoading(true);
+    if (!hasLoadedRef.current) setLoading(true);
     setError('');
     try {
       const { data, error } = await supabase
@@ -21,6 +22,7 @@ export function useAdminUsers() {
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Erreur');
     } finally {
+      hasLoadedRef.current = true;
       setLoading(false);
     }
   }, []);

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { ArrowLeft, PlusCircle, CreditCard, FileText, Phone, MapPin, Mail, User, Trash2, Pencil, Star, ShoppingBag } from 'lucide-react';
 import type { Customer, CustomerContact, Invoice, Payment, PaymentMethod } from '../types';
 import { ALL_PAYMENT_METHODS, METHOD_LABELS } from '../types';
@@ -53,13 +53,18 @@ export function CustomerDetail({
   const [error, setError] = useState('');
   const [contactEditing, setContactEditing] = useState<CustomerContact | null | 'new'>(null);
 
+  const loadedCustomerIdRef = useRef<string | null>(null);
+
   const load = useCallback(async () => {
-    setLoading(true);
+    if (loadedCustomerIdRef.current !== customer.id) {
+      setLoading(true);
+    }
     const [invs, pays, cnts] = await Promise.all([
       fetchInvoices(customer.id),
       fetchPayments(customer.id),
       fetchContacts(customer.id),
     ]);
+    loadedCustomerIdRef.current = customer.id;
     setInvoices(invs);
     setPayments(pays);
     setContacts(cnts.filter(c => !extractPortalUidFromNotes(c.notes)));

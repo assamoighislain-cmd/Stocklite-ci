@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   Banknote,
   Calendar,
@@ -174,8 +174,10 @@ export function PaymentJournalPage({
     }>
   >([]);
 
+  const hasLoadedRef = useRef(false);
+
   const fetchAllPayments = useCallback(async () => {
-    setLoading(true);
+    if (!hasLoadedRef.current) setLoading(true);
     try {
       let posQuery = supabase
         .from('pos_sales')
@@ -203,6 +205,7 @@ export function PaymentJournalPage({
       setRawPosSales((posRes.data ?? []) as unknown as typeof rawPosSales);
       setRawSupplierPayments((supRes.data ?? []) as unknown as typeof rawSupplierPayments);
     } finally {
+      hasLoadedRef.current = true;
       setLoading(false);
     }
   }, [locationId]);

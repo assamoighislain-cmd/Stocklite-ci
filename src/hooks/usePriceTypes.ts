@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { supabase, ensureValidSession } from '../lib/supabase';
 import type { PriceType, ProductPriceType } from '../types';
 import { translateError } from '../lib/translateError';
@@ -18,16 +18,18 @@ function isRemovedMiniMaxi(name?: string | null): boolean {
 export function usePriceTypes(tenantId?: string | null) {
   const [priceTypes, setPriceTypes] = useState<PriceType[]>([]);
   const [loading, setLoading] = useState(false);
+  const hasLoadedRef = useRef(false);
 
   const fetch = useCallback(async () => {
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       const cached = await getCachedPriceTypes<PriceType>();
       setPriceTypes(cached.filter(pt => !isRemovedMiniMaxi(pt.name)).map(enrichPriceTypeWithLocation));
+      hasLoadedRef.current = true;
       setLoading(false);
       return;
     }
 
-    setLoading(true);
+    if (!hasLoadedRef.current) setLoading(true);
     try {
       let query = supabase.from('price_types').select('*').order('sort_order');
       if (tenantId) query = query.eq('tenant_id', tenantId);
@@ -35,6 +37,7 @@ export function usePriceTypes(tenantId?: string | null) {
       if (error) {
         const cached = await getCachedPriceTypes<PriceType>();
         setPriceTypes(cached.filter(pt => !isRemovedMiniMaxi(pt.name)).map(enrichPriceTypeWithLocation));
+        hasLoadedRef.current = true;
         setLoading(false);
         return;
       }
@@ -65,6 +68,7 @@ export function usePriceTypes(tenantId?: string | null) {
       const cached = await getCachedPriceTypes<PriceType>();
       setPriceTypes(cached.filter(pt => !isRemovedMiniMaxi(pt.name)).map(enrichPriceTypeWithLocation));
     }
+    hasLoadedRef.current = true;
     setLoading(false);
   }, [tenantId]);
 

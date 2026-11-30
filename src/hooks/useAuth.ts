@@ -11,6 +11,28 @@ export function useAuth() {
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const syncingMetaRef = useRef(false);
+  const profileRef = useRef<UserProfile | null>(null);
+
+  const applyProfileIfChanged = useCallback((next: UserProfile | null) => {
+    setProfile(prev => {
+      if (prev === next) return prev;
+      if (prev && next && JSON.stringify(prev) === JSON.stringify(next)) {
+        return prev;
+      }
+      profileRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const applySessionIfChanged = useCallback((next: Session | null) => {
+    setSession(prev => {
+      if (prev === next) return prev;
+      if (prev && next && prev.access_token === next.access_token && prev.user?.id === next.user?.id) {
+        return prev;
+      }
+      return next;
+    });
+  }, []);
 
   const syncUserMetadataIfNeeded = useCallback(async (p: UserProfile, dbRole?: string) => {
     if (!isSupabaseConfigured || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
@@ -52,11 +74,11 @@ export function useAuth() {
     }
   }, []);
 
-  const fetchProfile = useCallback(async (userId: string) => {
+  const fetchProfile = useCallback(async (userId: string, background = false) => {
     if (!isSupabaseConfigured || (typeof navigator !== 'undefined' && !navigator.onLine)) {
       const cached = await getMeta<UserProfile>('user_profile').catch(() => undefined);
       if (cached && cached.id === userId) {
-        setProfile(cached);
+        applyProfileIfChanged(cached);
       }
       return;
     }
@@ -70,7 +92,7 @@ export function useAuth() {
       if (error) {
         if (isNetworkError(error)) {
           const cached = await getMeta<UserProfile>('user_profile').catch(() => undefined);
-          if (cached && cached.id === userId) setProfile(cached);
+          if (cached && cached.id === userId) applyProfileIfChanged(cached);
           return;
         }
 
@@ -87,18 +109,23 @@ export function useAuth() {
         }
 
         if (error) {
+          if (background && profileRef.current?.id === userId) {
+            return;
+          }
           await removeMeta('cached_session').catch(() => {});
           await removeMeta('user_profile').catch(() => {});
           await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
-          setSession(null);
-          setProfile(null);
+          applySessionIfChanged(null);
+          applyProfileIfChanged(null);
           return;
         }
       }
 
       const rawProfile = data as UserProfile | null;
       if (!rawProfile) {
-        setProfile(null);
+        if (!background || profileRef.current?.id !== userId) {
+          applyProfileIfChanged(null);
+        }
         return;
       }
 
@@ -119,21 +146,21 @@ export function useAuth() {
           }
         : rawProfile;
 
-      setProfile(resolvedProfile);
+      applyProfileIfChanged(resolvedProfile);
       void setMeta('user_profile', resolvedProfile).catch(() => {});
       await syncUserMetadataIfNeeded(resolvedProfile, rawProfile.role);
     } catch (err) {
       if (isNetworkError(err)) {
         const cached = await getMeta<UserProfile>('user_profile').catch(() => undefined);
-        if (cached && cached.id === userId) setProfile(cached);
-      } else {
+        if (cached && cached.id === userId) applyProfileIfChanged(cached);
+      } else if (!background || profileRef.current?.id !== userId) {
         await removeMeta('cached_session').catch(() => {});
         await removeMeta('user_profile').catch(() => {});
-        setSession(null);
-        setProfile(null);
+        applySessionIfChanged(null);
+        applyProfileIfChanged(null);
       }
     }
-  }, [syncUserMetadataIfNeeded]);
+  }, [syncUserMetadataIfNeeded, applyProfileIfChanged, applySessionIfChanged]);
 
   useEffect(() => {
     let mounted = true;
@@ -212,14 +239,15 @@ export function useAuth() {
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, s) => {
       if (s?.user) {
-        setSession(s);
+        applySessionIfChanged(s);
         void setMeta('cached_session', s).catch(() => {});
         if (!syncingMetaRef.current && (event === 'SIGNED_IN' || event === 'INITIAL_SESSION' || event === 'USER_UPDATED')) {
-          void fetchProfile(s.user.id);
+          const isBackgroundRefresh = profileRef.current?.id === s.user.id;
+          void fetchProfile(s.user.id, isBackgroundRefresh);
         }
       } else if (event === 'SIGNED_OUT') {
-        setSession(null);
-        setProfile(null);
+        applySessionIfChanged(null);
+        applyProfileIfChanged(null);
       }
     });
 
@@ -228,7 +256,7 @@ export function useAuth() {
       clearTimeout(bootTimeout);
       subscription.unsubscribe();
     };
-  }, [fetchProfile]);
+  }, [fetchProfile, applySessionIfChanged, applyProfileIfChanged]);
 
   async function signIn(email: string, password: string) {
     const { error } = await supabase.auth.signInWithPassword({ email, password });

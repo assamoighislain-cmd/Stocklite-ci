@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { supabase } from '../lib/supabase';
 import { translateError } from '../lib/translateError';
 import { queueOp } from '../lib/offlineDb';
@@ -129,14 +129,16 @@ export function categoryLabel(cat: string, type: 'recette' | 'charge'): string {
 export function useAccounting(locationId?: string | null) {
   const [entries, setEntries] = useState<AccountingEntry[]>([]);
   const [loading, setLoading] = useState(false);
+  const hasLoadedRef = useRef(false);
 
   const fetchEntries = useCallback(async () => {
-    setLoading(true);
+    if (!hasLoadedRef.current) setLoading(true);
     let query = supabase.from('accounting_entries').select('*').order('date', { ascending: false }).order('created_at', { ascending: false });
     if (locationId) query = query.eq('location_id', locationId);
     const { data, error } = await query;
     if (error) console.error('[accounting] fetchEntries:', error.message);
     setEntries((data ?? []) as AccountingEntry[]);
+    hasLoadedRef.current = true;
     setLoading(false);
   }, [locationId]);
 
