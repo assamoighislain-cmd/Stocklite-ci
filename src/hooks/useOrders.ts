@@ -351,9 +351,9 @@ export function useOrders(locationId?: string | null, tenantId?: string | null) 
     ].filter(Boolean);
 
     const tenders: TenderInput[] =
-      options.tenders && options.tenders.length > 0
-        ? options.tenders
-        : [{ method: 'especes', amount: Math.round(ord.total), reference: '' }];
+      options.tenders !== undefined
+        ? options.tenders.filter(t => Number(t.amount) > 0)
+        : [];
 
     const saleInput: CreateSaleInput = {
       customer_id: ord.customer_id || null,

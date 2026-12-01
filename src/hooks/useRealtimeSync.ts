@@ -59,6 +59,7 @@ const TABLE_TO_DOMAINS: Record<string, SyncDomain[]> = {
   order_items: ['orders'],
   pos_sales: ['posSales'],
   pos_sale_items: ['posSales'],
+  pos_payments: ['posSales'],
   caisses: ['caisses'],
   caisse_closings: ['closings'],
   held_carts: ['heldCarts'],

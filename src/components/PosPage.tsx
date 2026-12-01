@@ -6,9 +6,10 @@ import {
 import type { Product, Customer, CompanySettings, PaymentMethod, PosSale, ProductFamily, Commercial, HeldCart, PriceType, SalesLocation } from '../types';
 import type { CaisseWithUser } from '../hooks/useCaisses';
 import { ALL_PAYMENT_METHODS } from '../types';
-import type { CreateSaleInput } from '../hooks/usePosSales';
+import { getPosSalePaymentStatus, type CreateSaleInput, type TenderInput } from '../hooks/usePosSales';
 import type { SaveHeldCartInput } from '../hooks/useHeldCarts';
 import { ReturnItemsModal } from './ReturnItemsModal';
+import { SettleCashReceiptModal } from './ConvertOrderToReceiptModal';
 import { BarcodeScannerModal, type ScanFeedback } from './BarcodeScannerModal';
 import { fmtQty } from '../lib/format';
 import { exportHtmlToPdf } from '../lib/pdf';
@@ -35,6 +36,7 @@ interface PosPageProps {
   onOpenCaisse: (input: { opening_amount?: number; notes?: string }) => Promise<void>;
   onCloseCaisse: (caisseId: string, input: { closing_amount?: number; notes?: string }) => Promise<void>;
   onCreateSale: (input: CreateSaleInput) => Promise<PosSale>;
+  onSettleSale?: (saleId: string, tenders: TenderInput[]) => Promise<PosSale | null>;
   onHoldCart: (input: SaveHeldCartInput) => Promise<HeldCart>;
   onDeleteHeldCart: (id: string) => Promise<void>;
   isAdmin?: boolean;
@@ -78,8 +80,7 @@ function buildReceiptHtml(sale: PosSale, settings: CompanySettings | null, produ
     day: '2-digit', month: '2-digit', year: 'numeric',
     hour: '2-digit', minute: '2-digit',
   });
-  const totalPaid = (sale.payments ?? []).reduce((s, p) => s + Number(p.amount), 0);
-  const change = Math.max(0, totalPaid - Number(sale.total));
+  const { status: payStatus, totalPaid, remaining: remainingDue, change } = getPosSalePaymentStatus(sale);
 
   const itemsHtml = (sale.items ?? []).map(i => {
     const prod = i.product_id ? products.find(p => p.id === i.product_id) : undefined;
@@ -139,8 +140,9 @@ function buildReceiptHtml(sale: PosSale, settings: CompanySettings | null, produ
   .tax td      { color: #000; font-weight: 700; }
   .pay-label { font-weight: 900; font-size: 11px; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 2px; color: #000; }
   .bold { font-weight: 900; }
-  .change-row { background: #eee; border-radius: 2px; padding: 3px 4px; margin-top: 2px; }
+  .change-row { border: 1px dashed #000; background: #fff; padding: 3px 4px; margin-top: 2px; }
   .change-row td { font-weight: 900; font-size: 14px; color: #000; }
+  .status-unpaid { border: 1.5px solid #000; padding: 3px 5px; margin: 5px 0 2px; text-align: center; font-weight: 900; font-size: 11.5px; letter-spacing: 0.8px; text-transform: uppercase; background: #fff; color: #000; }
   .footer { text-align: center; font-size: 11px; font-weight: 700; color: #000; margin-top: 4px; line-height: 1.5; }
   .customer { font-size: 12px; text-align: center; font-weight: 700; color: #000; }
 
@@ -165,6 +167,7 @@ function buildReceiptHtml(sale: PosSale, settings: CompanySettings | null, produ
 <div class="ticket-meta">${sale.sale_number}</div>
 <div class="ticket-meta">${date}</div>
 ${sale.customer ? `<div class="customer">Client : ${sale.customer.name}</div>` : ''}
+${payStatus === 'non_regle' ? `<div class="status-unpaid">NON RÉGLÉ — À PAYER</div>` : payStatus === 'partiel' ? `<div class="status-unpaid">RÈGLEMENT PARTIEL</div>` : ''}
 
 <hr class="sep">
 
@@ -203,6 +206,14 @@ ${sale.customer ? `<div class="customer">Client : ${sale.customer.name}</div>` :
 
 <hr class="sep">
 
+${payStatus === 'non_regle' ? `
+<div class="pay-label">Statut du règlement</div>
+<table>
+  <tr class="change-row">
+    <td>NON RÉGLÉ · Reste à payer</td>
+    <td class="total bold">${f(remainingDue)} ${currency}</td>
+  </tr>
+</table>` : `
 <div class="pay-label">Règlement</div>
 <table>
   ${paymentsHtml}
@@ -211,13 +222,19 @@ ${sale.customer ? `<div class="customer">Client : ${sale.customer.name}</div>` :
     <td class="val">${f(totalPaid)} ${currency}</td>
   </tr>
 </table>
-${change > 0 ? `
+${remainingDue > 0 ? `
+<table>
+  <tr class="change-row">
+    <td>Reste à payer</td>
+    <td class="total bold">${f(remainingDue)} ${currency}</td>
+  </tr>
+</table>` : change > 0 ? `
 <table>
   <tr class="change-row">
     <td>Monnaie rendue</td>
     <td class="total bold">${f(change)} ${currency}</td>
   </tr>
-</table>` : ''}
+</table>` : ''}`}
 
 <hr class="sep">
 
@@ -316,10 +333,23 @@ ${sale.customer ? `<div class="customer">${sale.customer.name}</div>` : ''}
 }
 
 // ── Main POS component ──────────────────────────────────────────
-export function PosPage({ posSales, products, customers, settings, families, commerciaux, heldCarts, priceTypes, locationId, locations = [], onLocationChange, activeCaisseId, caisseOpenedAt, caisseOpeningAmount, openCaisses, onOpenCaisse, onCreateSale, onHoldCart, onDeleteHeldCart, isAdmin, onDeleteSale, onReturnSaleItems }: PosPageProps) {
+export function PosPage({ posSales, products, customers, settings, families, commerciaux, heldCarts, priceTypes, locationId, locations = [], onLocationChange, activeCaisseId, caisseOpenedAt, caisseOpeningAmount, openCaisses, onOpenCaisse, onCreateSale, onSettleSale, onHoldCart, onDeleteHeldCart, isAdmin, onDeleteSale, onReturnSaleItems }: PosPageProps) {
   const [, setReturnSaving] = useState(false);
   const [returnSale, setReturnSale] = useState<PosSale | null>(null);
+  const [settleSaleTarget, setSettleSaleTarget] = useState<PosSale | null>(null);
+  const [recentFilter, setRecentFilter] = useState<'all' | 'unpaid'>('all');
   const currency = settings?.currency ?? 'FCFA';
+
+  const unpaidSalesCount = useMemo(
+    () => posSales.filter(s => getPosSalePaymentStatus(s).remaining > 0).length,
+    [posSales],
+  );
+  const visibleRecentSales = useMemo(() => {
+    const base = recentFilter === 'unpaid'
+      ? posSales.filter(s => getPosSalePaymentStatus(s).remaining > 0)
+      : posSales;
+    return base.slice(0, 50);
+  }, [posSales, recentFilter]);
 
   const [cart, setCart] = useState<CartLine[]>([]);
   const [discountAmt, setDiscountAmt] = useState('0');
@@ -1676,11 +1706,22 @@ export function PosPage({ posSales, products, customers, settings, families, com
           )}
           <button
             onClick={() => setShowRecent(v => !v)}
-            title="Ventes récentes (F8 ou Alt+R)"
-            className={`flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium transition ${showRecent ? 'text-blue-600 bg-blue-50' : 'text-gray-400 hover:bg-gray-100 hover:text-gray-600'}`}
+            title="Ventes récentes et reçus à régler (F8 ou Alt+R)"
+            className={`flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium transition ${
+              showRecent
+                ? 'text-blue-600 bg-blue-50'
+                : unpaidSalesCount > 0
+                  ? 'text-amber-800 bg-amber-50 border border-amber-200 hover:bg-amber-100'
+                  : 'text-gray-400 hover:bg-gray-100 hover:text-gray-600'
+            }`}
           >
             <Receipt className="h-3.5 w-3.5" />
             <span>Reçus</span>
+            {unpaidSalesCount > 0 && (
+              <span className="rounded-full bg-amber-600 px-1.5 py-0.5 text-[10px] font-bold leading-none text-white">
+                {unpaidSalesCount}
+              </span>
+            )}
             <kbd className="hidden sm:inline rounded border border-gray-200 bg-white px-1 py-0.5 font-mono text-[10px] font-semibold text-gray-400">F8</kbd>
           </button>
         </div>
@@ -1688,69 +1729,127 @@ export function PosPage({ posSales, products, customers, settings, families, com
 
       {showRecent ? (
         <div className="flex-1 overflow-y-auto min-h-0">
-          <div className="px-3 py-2 border-b border-gray-100 flex items-center justify-between">
-            <span className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Ventes récentes</span>
+          <div className="px-3 py-2 border-b border-gray-100 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setRecentFilter('all')}
+                className={`rounded-md px-2 py-1 text-[11px] font-semibold transition ${
+                  recentFilter === 'all' ? 'bg-gray-900 text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+                }`}
+              >
+                Tous ({posSales.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setRecentFilter('unpaid')}
+                className={`rounded-md px-2 py-1 text-[11px] font-semibold transition ${
+                  recentFilter === 'unpaid'
+                    ? 'bg-amber-600 text-white'
+                    : unpaidSalesCount > 0
+                      ? 'bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100'
+                      : 'bg-gray-100 text-gray-500 hover:bg-gray-200'
+                }`}
+              >
+                Non réglés ({unpaidSalesCount})
+              </button>
+            </div>
             <button onClick={() => setShowRecent(false)} className="text-gray-400 hover:text-gray-600">
               <X className="h-4 w-4" />
             </button>
           </div>
-          {posSales.length === 0 ? (
+          {visibleRecentSales.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-12 text-gray-300">
               <Receipt className="h-8 w-8 mb-2 opacity-40" />
-              <p className="text-sm">Aucune vente récente</p>
+              <p className="text-sm">
+                {recentFilter === 'unpaid' ? 'Aucun reçu en attente de règlement' : 'Aucune vente récente'}
+              </p>
             </div>
           ) : (
             <div className="divide-y divide-gray-100">
-              {posSales.slice(0, 50).map(s => (
-                <div key={s.id} className="flex items-center justify-between px-3 py-2.5 hover:bg-gray-50 transition">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="text-sm font-semibold text-gray-800 truncate">{s.sale_number}</span>
-                      <span className="text-xs text-gray-400 shrink-0">
-                        {new Date(s.created_at).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}
-                      </span>
+              {visibleRecentSales.map(s => {
+                const st = getPosSalePaymentStatus(s);
+                const isUnsettled = st.remaining > 0;
+                return (
+                  <div
+                    key={s.id}
+                    className={`flex items-center justify-between px-3 py-2.5 transition ${
+                      isUnsettled ? 'bg-amber-50/40 hover:bg-amber-50' : 'hover:bg-gray-50'
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-sm font-semibold text-gray-800 truncate">{s.sale_number}</span>
+                        <span className="text-xs text-gray-400 shrink-0">
+                          {new Date(s.created_at).toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}
+                        </span>
+                        {st.status === 'non_regle' ? (
+                          <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800 ring-1 ring-amber-300">
+                            Non réglé
+                          </span>
+                        ) : st.status === 'partiel' ? (
+                          <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800 ring-1 ring-amber-300">
+                            Partiel · reste {fmtN(st.remaining, currency)}
+                          </span>
+                        ) : (
+                          <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 ring-1 ring-emerald-200">
+                            Réglé
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-xs text-gray-500 mt-0.5">
+                        {s.customer?.name ?? 'Comptant'} — <strong className="text-gray-800">{fmtN(s.total, currency)}</strong>
+                      </div>
                     </div>
-                    <div className="text-xs text-gray-400 mt-0.5">
-                      {s.customer?.name ?? 'Comptant'} — {fmtN(s.total, currency)}
+                    <div className="flex items-center gap-1.5 shrink-0 ml-2">
+                      {isUnsettled && onSettleSale && (
+                        <button
+                          type="button"
+                          onClick={() => setSettleSaleTarget(s)}
+                          className="flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-500 active:scale-95 transition"
+                          title={`Régler le reçu ${s.sale_number}`}
+                        >
+                          <Banknote className="h-3.5 w-3.5" />
+                          Régler
+                        </button>
+                      )}
+                      {isAdmin && onDeleteSale && (
+                        <button
+                          onClick={async () => {
+                            if (!confirm(`Supprimer la vente ${s.sale_number} ? Le stock sera restitué.`)) return;
+                            try {
+                              setPosError(null);
+                              await onDeleteSale(s.id);
+                            } catch (e) {
+                              setPosError(e instanceof Error ? translateError(e.message) : 'Erreur lors de la suppression');
+                            }
+                          }}
+                          className="flex items-center gap-1 rounded-lg border border-red-200 px-2 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50 hover:border-red-300 transition"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Supprimer
+                        </button>
+                      )}
+                      {onReturnSaleItems && (s.items ?? []).some(i => i.product_id) && (
+                        <button
+                          onClick={() => setReturnSale(s)}
+                          className="flex items-center gap-1 rounded-lg border border-amber-200 px-2 py-1.5 text-xs font-medium text-amber-600 hover:bg-amber-50 hover:border-amber-300 transition"
+                          title="Retour en stock"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                      <button
+                        onClick={() => printReceipt(s)}
+                        className="flex items-center gap-1 rounded-lg border border-gray-200 px-2.5 py-1.5 text-xs font-medium text-gray-600 hover:bg-blue-50 hover:border-blue-300 hover:text-blue-600 transition"
+                      >
+                        <Printer className="h-3.5 w-3.5" />
+                        Re-imprimer
+                      </button>
                     </div>
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0 ml-2">
-                    {isAdmin && onDeleteSale && (
-                      <button
-                        onClick={async () => {
-                          if (!confirm(`Supprimer la vente ${s.sale_number} ? Le stock sera restitué.`)) return;
-                          try {
-                            setPosError(null);
-                            await onDeleteSale(s.id);
-                          } catch (e) {
-                            setPosError(e instanceof Error ? translateError(e.message) : 'Erreur lors de la suppression');
-                          }
-                        }}
-                        className="flex items-center gap-1 rounded-lg border border-red-200 px-2 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50 hover:border-red-300 transition"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        Supprimer
-                      </button>
-                    )}
-                    {onReturnSaleItems && (s.items ?? []).some(i => i.product_id) && (
-                      <button
-                        onClick={() => setReturnSale(s)}
-                        className="flex items-center gap-1 rounded-lg border border-amber-200 px-2 py-1.5 text-xs font-medium text-amber-600 hover:bg-amber-50 hover:border-amber-300 transition"
-                        title="Retour en stock"
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" />
-                      </button>
-                    )}
-                    <button
-                      onClick={() => printReceipt(s)}
-                      className="flex items-center gap-1 rounded-lg border border-gray-200 px-2.5 py-1.5 text-xs font-medium text-gray-600 hover:bg-blue-50 hover:border-blue-300 hover:text-blue-600 transition"
-                    >
-                      <Printer className="h-3.5 w-3.5" />
-                      Re-imprimer
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -2402,6 +2501,16 @@ export function PosPage({ posSales, products, customers, settings, families, com
             setTimeout(() => barcodeInputRef.current?.focus(), 40);
           }}
           cartCount={cartQty}
+        />
+      )}
+
+      {settleSaleTarget && onSettleSale && (
+        <SettleCashReceiptModal
+          sale={settleSaleTarget}
+          settings={settings}
+          products={products}
+          onSettleSale={onSettleSale}
+          onClose={() => setSettleSaleTarget(null)}
         />
       )}
 

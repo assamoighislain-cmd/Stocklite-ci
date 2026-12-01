@@ -11,6 +11,8 @@ import {
   Printer,
   LockOpen,
   AlertTriangle,
+  Banknote,
+  Clock,
 } from 'lucide-react';
 import type {
   Caisse,
@@ -26,7 +28,7 @@ import type {
 import { ORDER_STATUS_LABELS } from '../types';
 import type { Route } from '../App';
 import type { CaisseWithUser } from '../hooks/useCaisses';
-import type { TenderInput } from '../hooks/usePosSales';
+import { getPosSalePaymentStatus, type TenderInput } from '../hooks/usePosSales';
 import { KitchenDispatchModal } from './KitchenDispatchModal';
 import {
   ConvertOrderToReceiptModal,
@@ -44,7 +46,9 @@ interface OrdersPageProps {
     orderId: string,
     payload: { caisse_id: string; tenders: TenderInput[]; notes?: string },
   ) => Promise<PosSale | null>;
-  onUpdateSalePaymentMethod?: (saleId: string, method: PaymentMethod, reference?: string) => Promise<void>;
+  onSettleSale?: (saleId: string, tenders: TenderInput[]) => Promise<PosSale | null>;
+  onFindSaleForOrder?: (orderNumber: string, orderNotes?: string | null) => Promise<PosSale | null>;
+  onUpdateSalePaymentMethod?: (saleId: string, method: PaymentMethod, reference?: string, amount?: number) => Promise<void>;
   onDelete?: (id: string) => Promise<void>;
   onMarkItemsPrinted?: (itemIds: string[]) => Promise<void>;
   canValidate: boolean;
@@ -53,6 +57,7 @@ interface OrdersPageProps {
   onOpenCaisse: (input: { opening_amount?: number; notes?: string; location_id?: string | null }) => Promise<Caisse>;
   locations: SalesLocation[];
   activeLocationId: string | null;
+  posSales?: PosSale[];
 }
 
 const STATUSES: OrderStatus[] = ['brouillon', 'validee', 'convertie', 'annulee'];
@@ -78,6 +83,8 @@ export function OrdersPage({
   onNavigate,
   onValidate,
   onConvertToReceipt,
+  onSettleSale,
+  onFindSaleForOrder,
   onUpdateSalePaymentMethod,
   onDelete,
   onMarkItemsPrinted,
@@ -87,10 +94,12 @@ export function OrdersPage({
   onOpenCaisse,
   locations,
   activeLocationId,
+  posSales = [],
 }: OrdersPageProps) {
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<OrderStatus | 'all'>('all');
   const [validatingId, setValidatingId] = useState<string | null>(null);
+  const [loadingSaleOrderId, setLoadingSaleOrderId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [dispatchOrderId, setDispatchOrderId] = useState<string | null>(null);
@@ -120,6 +129,39 @@ export function OrdersPage({
       return true;
     }
     return getOpenCaissesForOrder(order).length > 0;
+  }
+
+  function findLinkedSale(order: Order): PosSale | null {
+    if (order.status !== 'convertie' || posSales.length === 0) return null;
+    return (
+      posSales.find(
+        s =>
+          (s.notes && s.notes.includes(order.order_number)) ||
+          (order.notes && order.notes.includes(s.sale_number)),
+      ) ?? null
+    );
+  }
+
+  async function openReceiptForOrder(order: Order, existingSale?: PosSale | null) {
+    setActionError(null);
+    if (existingSale) {
+      setAutoReceiptModal({ order, sale: existingSale });
+      return;
+    }
+    if (!onFindSaleForOrder) return;
+    setLoadingSaleOrderId(order.id);
+    try {
+      const found = await onFindSaleForOrder(order.order_number, order.notes);
+      if (found) {
+        setAutoReceiptModal({ order, sale: found });
+      } else {
+        setActionError(`Reçu de caisse introuvable pour la commande ${order.order_number}.`);
+      }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Erreur lors du chargement du reçu.');
+    } finally {
+      setLoadingSaleOrderId(null);
+    }
   }
 
   const filtered = orders.filter(o => {
@@ -300,6 +342,8 @@ export function OrdersPage({
                     const unprintedCount = (o.items ?? []).filter(i => !i.printed_at).length;
                     const canAddItems = o.status === 'brouillon' || o.status === 'validee';
                     const caisseReady = hasOpenCaisseForOrder(o);
+                    const linkedSale = findLinkedSale(o);
+                    const linkedPayStatus = linkedSale ? getPosSalePaymentStatus(linkedSale) : null;
                     return (
                       <tr key={o.id} className="group bg-white hover:bg-gray-50">
                         <td className="px-4 py-3 pl-5 font-mono text-xs font-semibold text-blue-600">
@@ -320,6 +364,34 @@ export function OrdersPage({
                             <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ring-1 ${STATUS_STYLES[o.status]}`}>
                               {ORDER_STATUS_LABELS[o.status]}
                             </span>
+                            {linkedPayStatus && linkedPayStatus.status === 'non_regle' && (
+                              <button
+                                type="button"
+                                onClick={() => void openReceiptForOrder(o, linkedSale)}
+                                className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-300 hover:bg-amber-100 transition"
+                                title="Cliquer pour régler le reçu de caisse"
+                              >
+                                <Clock className="h-3 w-3" />
+                                Non réglé
+                              </button>
+                            )}
+                            {linkedPayStatus && linkedPayStatus.status === 'partiel' && (
+                              <button
+                                type="button"
+                                onClick={() => void openReceiptForOrder(o, linkedSale)}
+                                className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-300 hover:bg-amber-100 transition"
+                                title="Cliquer pour compléter le règlement"
+                              >
+                                <Clock className="h-3 w-3" />
+                                Partiel
+                              </button>
+                            )}
+                            {linkedPayStatus && linkedPayStatus.status === 'regle' && (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 ring-1 ring-emerald-200">
+                                <CheckCircle2 className="h-3 w-3" />
+                                Réglé
+                              </span>
+                            )}
                             {canAddItems && unprintedCount > 0 && (
                               <button
                                 type="button"
@@ -380,6 +452,37 @@ export function OrdersPage({
                                 Reçu caisse
                               </button>
                             )}
+                            {linkedSale && linkedPayStatus && linkedPayStatus.remaining > 0 && onSettleSale && (
+                              <button
+                                type="button"
+                                onClick={() => void openReceiptForOrder(o, linkedSale)}
+                                className="flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-500 transition"
+                                title={`Régler le reçu ${linkedSale.sale_number}`}
+                              >
+                                <Banknote className="h-3.5 w-3.5" />
+                                Régler
+                              </button>
+                            )}
+                            {!linkedSale &&
+                              o.status === 'convertie' &&
+                              Boolean(o.notes && /POS-[A-Z0-9-]+/i.test(o.notes)) &&
+                              onSettleSale &&
+                              onFindSaleForOrder && (
+                                <button
+                                  type="button"
+                                  disabled={loadingSaleOrderId === o.id}
+                                  onClick={() => void openReceiptForOrder(o, null)}
+                                  className="flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition disabled:opacity-50"
+                                  title="Ouvrir le reçu de caisse associé pour le régler ou l'imprimer"
+                                >
+                                  {loadingSaleOrderId === o.id ? (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  ) : (
+                                    <Receipt className="h-3.5 w-3.5" />
+                                  )}
+                                  Reçu
+                                </button>
+                              )}
                             {o.status === 'brouillon' && onDelete && (
                               confirmDeleteId === o.id ? (
                                 <span className="inline-flex items-center gap-1">
@@ -481,13 +584,14 @@ export function OrdersPage({
           settings={settings}
           products={products}
           onConvert={onConvertToReceipt}
+          onSettleSale={onSettleSale}
           onUpdatePaymentMethod={onUpdateSalePaymentMethod}
           onOpenPos={() => onNavigate({ page: 'pos' })}
           onClose={() => setConvertOrderId(null)}
         />
       )}
 
-      {/* Automatically created cash receipt modal right after validating a draft order */}
+      {/* Automatically created or unpaid cash receipt modal */}
       {autoReceiptModal && (
         <ConvertOrderToReceiptModal
           order={autoReceiptModal.order}
@@ -497,6 +601,7 @@ export function OrdersPage({
           products={products}
           initialSale={autoReceiptModal.sale}
           onConvert={onConvertToReceipt}
+          onSettleSale={onSettleSale}
           onUpdatePaymentMethod={onUpdateSalePaymentMethod}
           onOpenPos={() => onNavigate({ page: 'pos' })}
           onClose={() => setAutoReceiptModal(null)}

@@ -11,6 +11,7 @@ import {
   LockOpen,
   AlertTriangle,
   X,
+  Banknote,
 } from 'lucide-react';
 import type {
   Caisse,
@@ -25,7 +26,7 @@ import type {
 import { ORDER_STATUS_LABELS } from '../types';
 import type { Route } from '../App';
 import type { CaisseWithUser } from '../hooks/useCaisses';
-import type { TenderInput } from '../hooks/usePosSales';
+import { getPosSalePaymentStatus, type TenderInput } from '../hooks/usePosSales';
 import { exportHtmlToPdf } from '../lib/pdf';
 import { printInIframe, wrapDocument } from '../lib/printEngine';
 import { resolveItemRouting } from '../lib/orderKitchenPrint';
@@ -45,7 +46,9 @@ interface OrderDetailProps {
     orderId: string,
     payload: { caisse_id: string; tenders: TenderInput[]; notes?: string },
   ) => Promise<PosSale | null>;
-  onUpdateSalePaymentMethod?: (saleId: string, method: PaymentMethod, reference?: string) => Promise<void>;
+  onSettleSale?: (saleId: string, tenders: TenderInput[]) => Promise<PosSale | null>;
+  onFindSaleForOrder?: (orderNumber: string, orderNotes?: string | null) => Promise<PosSale | null>;
+  onUpdateSalePaymentMethod?: (saleId: string, method: PaymentMethod, reference?: string, amount?: number) => Promise<void>;
   canValidate: boolean;
   families: ProductFamily[];
   products: Product[];
@@ -80,7 +83,7 @@ const STATUS_STYLES: Record<string, string> = {
   annulee: 'bg-red-50 text-red-600 ring-red-200',
 };
 
-// ── Customer receipt copy (pure white background, 80mm thermal) ──
+// ── Bon de commande 80mm (pure white background, thermal format) ──
 function buildOrderCustomerTicketBody(order: Order, settings: CompanySettings | null): string {
   const date = new Date(order.date).toLocaleDateString('fr-FR', {
     day: '2-digit',
@@ -93,21 +96,28 @@ function buildOrderCustomerTicketBody(order: Order, settings: CompanySettings | 
     .map(
       i => `
       <tr>
-        <td class="qty">${i.quantity}</td>
+        <td class="qty">${esc(String(i.quantity))}</td>
         <td class="desc">${esc(i.description)}</td>
-        <td class="amt">${fmt(i.total)}</td>
+        <td class="pu">${esc(fmt(i.unit_price))}</td>
+        <td class="amt">${esc(fmt(i.total))}</td>
       </tr>
     `,
     )
     .join('');
 
   return `
-    <div class="company">${esc(settings?.name ?? '')}</div>
-    <div class="title">Bon de commande (Client)</div>
-    <div class="meta"><strong>${esc(ORDER_STATUS_LABELS[order.status].toUpperCase())}</strong></div>
-    <div class="meta">${esc(order.order_number)} · ${esc(date)}</div>
-    ${order.customer ? `<div class="customer">${esc(order.customer.name)}</div>` : ''}
-    ${order.commercial ? `<div class="meta">Serveur : ${esc(order.commercial.name)}</div>` : ''}
+    <div class="company">${esc(settings?.name ?? 'MON ENTREPRISE')}</div>
+    ${settings?.address ? `<div class="company-sub">${esc(settings.address)}${settings.city ? ', ' + esc(settings.city) : ''}</div>` : ''}
+    ${settings?.phone ? `<div class="company-sub">Tél : ${esc(settings.phone)}</div>` : ''}
+
+    <hr class="sep-solid" />
+
+    <div class="title">Bon de commande</div>
+    <div class="meta"><strong>${esc(order.order_number)}</strong> · ${esc(date)}</div>
+    <div class="meta">Statut : <strong>${esc(ORDER_STATUS_LABELS[order.status].toUpperCase())}</strong></div>
+    ${order.customer ? `<div class="customer">Client : ${esc(order.customer.name)}</div>` : ''}
+    ${order.commercial ? `<div class="meta">Serveur / Comm. : ${esc(order.commercial.name)}</div>` : ''}
+    ${order.contact_name ? `<div class="meta">Contact : ${esc(order.contact_name)}${order.contact_phone ? ' · ' + esc(order.contact_phone) : ''}</div>` : ''}
 
     <hr class="sep-solid" />
 
@@ -115,7 +125,8 @@ function buildOrderCustomerTicketBody(order: Order, settings: CompanySettings | 
       <tr class="items-header">
         <td class="qty">Qté</td>
         <td class="desc">Article</td>
-        <td class="amt">Total (${esc(cur)})</td>
+        <td class="pu">P.U.</td>
+        <td class="amt">Total</td>
       </tr>
       ${itemsHtml}
     </table>
@@ -125,399 +136,42 @@ function buildOrderCustomerTicketBody(order: Order, settings: CompanySettings | 
     <table class="totals">
       <tr><td class="label">Sous-total HT</td><td class="val"><span class="amt-num">${esc(fmt(order.subtotal))}</span><span class="amt-cur">${esc(cur)}</span></td></tr>
       ${order.tax_rate > 0 ? `<tr><td class="label">TVA (${esc(String(order.tax_rate))}%)</td><td class="val"><span class="amt-num">${esc(fmt(order.tax_amount))}</span><span class="amt-cur">${esc(cur)}</span></td></tr>` : ''}
-      <tr><td class="label big">Total TTC</td><td class="val big"><span class="amt-num">${esc(fmt(order.total))}</span><span class="amt-cur">${esc(cur)}</span></td></tr>
+      <tr><td class="label big">TOTAL TTC</td><td class="val big"><span class="amt-num">${esc(fmt(order.total))}</span><span class="amt-cur">${esc(cur)}</span></td></tr>
     </table>
 
-    ${order.notes ? `<hr class="sep"><p class="notes"><b>Notes :</b> ${esc(order.notes)}</p>` : ''}
-    <div class="footer">${esc(settings?.name ?? '')}</div>
+    ${order.notes ? `<hr class="sep" /><p class="notes"><b>Notes :</b> ${esc(order.notes)}</p>` : ''}
+    <hr class="sep" />
+    <div class="footer">${esc(settings?.invoice_footer || settings?.name || '')}</div>
   `;
 }
 
 const CUSTOMER_TICKET_CSS = `
   * { margin: 0; padding: 0; box-sizing: border-box; }
-  html, body { font-family: 'Courier New', monospace; font-size: 12px; color: #000000; background: #ffffff !important; }
-  .company { text-align: center; font-weight: 900; font-size: 14px; color: #000000; }
-  .title   { text-align: center; font-weight: 700; font-size: 12.5px; letter-spacing: 0.8px; text-transform: uppercase; margin-top: 4px; color: #000000; }
-  .meta    { text-align: center; font-size: 11px; color: #222222; margin-top: 2px; }
-  .customer{ font-size: 12.5px; text-align: center; font-weight: 800; color: #000000; margin-top: 3px; }
-  .sep       { border: none; border-top: 1px dashed #333333; margin: 5px 0; }
+  html, body { font-family: 'Courier New', Courier, monospace; font-size: 12px; color: #000000; background: #ffffff !important; line-height: 1.35; }
+  .company { text-align: center; font-weight: 900; font-size: 14.5px; letter-spacing: 0.6px; text-transform: uppercase; color: #000000; }
+  .company-sub { text-align: center; font-size: 10.5px; font-weight: 700; color: #111111; margin-top: 1px; }
+  .title   { text-align: center; font-weight: 900; font-size: 13.5px; letter-spacing: 1px; text-transform: uppercase; margin-top: 2px; color: #000000; }
+  .meta    { text-align: center; font-size: 11px; font-weight: 700; color: #111111; margin-top: 2px; }
+  .customer{ font-size: 12px; text-align: center; font-weight: 800; color: #000000; margin-top: 3px; }
+  .sep       { border: none; border-top: 1px dashed #000000; margin: 5px 0; }
   .sep-solid { border: none; border-top: 2px solid #000000; margin: 5px 0; }
   table { width: 100%; border-collapse: collapse; background: #ffffff !important; }
-  td { padding: 3px 2px; vertical-align: top; font-size: 12px; background: #ffffff !important; color: #000000; }
-  .items-header td { font-weight: 700; font-size: 10px; text-transform: uppercase; border-bottom: 1.5px solid #000000; padding-bottom: 3px; }
-  .qty  { width: 12%; text-align: center; font-weight: 700; }
-  .desc { width: 56%; }
-  .amt  { width: 32%; text-align: right; white-space: nowrap; }
-  .totals { margin-top: 5px; }
+  td { padding: 2.5px 2px; vertical-align: top; font-size: 11.5px; font-weight: 700; background: #ffffff !important; color: #000000; }
+  .items-header td { font-weight: 900; font-size: 10px; text-transform: uppercase; border-bottom: 1.5px solid #000000; padding-bottom: 3px; }
+  .qty  { width: 11%; text-align: center; }
+  .desc { width: 45%; }
+  .pu   { width: 21%; text-align: right; white-space: nowrap; }
+  .amt  { width: 23%; text-align: right; white-space: nowrap; }
+  .totals { margin-top: 4px; }
   .totals td { padding: 2px 2px; }
   .totals .label { text-align: left; }
   .totals .val   { text-align: right; font-weight: 700; white-space: nowrap; }
-  .totals .big   { font-weight: 900; font-size: 13.5px; }
+  .totals .big   { font-weight: 900; font-size: 14px; border-top: 1px solid #000000; padding-top: 4px; }
   .amt-num { display: inline-block; }
   .amt-cur { display: inline-block; margin-left: 4px; font-size: 10.5px; }
-  .notes { font-size: 11px; color: #222222; }
-  .footer { text-align: center; font-size: 10px; color: #444444; margin-top: 8px; }
+  .notes { font-size: 11px; color: #111111; }
+  .footer { text-align: center; font-size: 10px; font-weight: 700; color: #222222; margin-top: 6px; }
 `;
-
-// ── Standalone pure-white A4 HTML document (hex-only CSS for html2canvas compatibility) ──
-function buildOrderA4Html(order: Order, settings: CompanySettings | null): string {
-  const date = new Date(order.date).toLocaleDateString('fr-FR', {
-    day: '2-digit',
-    month: 'long',
-    year: 'numeric',
-  });
-  const cur = settings?.currency ?? 'FCFA';
-  const moneyHtml = (n: number) =>
-    `<span class="amt-num">${esc(fmt(n))}</span><span class="amt-cur">${esc(cur)}</span>`;
-
-  const c = order.customer;
-  const rowsHtml = (order.items ?? [])
-    .map(
-      (item, idx) => `
-      <tr class="doc-row">
-        <td class="col-idx">${idx + 1}</td>
-        <td class="col-desc">${esc(item.description)}</td>
-        <td class="col-qty">${esc(String(item.quantity))}</td>
-        <td class="col-num">${moneyHtml(item.unit_price)}</td>
-        <td class="col-num col-total">${moneyHtml(item.total)}</td>
-      </tr>`,
-    )
-    .join('');
-
-  const logoHtml = settings?.logo_url
-    ? `<img src="${esc(settings.logo_url)}" alt="Logo" class="logo" crossorigin="anonymous" />`
-    : '';
-
-  const customerBlock = `
-    <div class="info-box doc-section">
-      <div class="box-label">Client / Table</div>
-      <div class="box-title">${esc(c?.name ?? '—')}</div>
-      ${c?.address ? `<div class="box-line">${esc(c.address)}</div>` : ''}
-      ${c?.city ? `<div class="box-line">${esc(c.city)}</div>` : ''}
-      ${c?.phone ? `<div class="box-line">Tél : ${esc(c.phone)}</div>` : ''}
-      ${order.commercial?.name ? `<div class="box-line" style="margin-top:6px;"><strong>Serveur / Commercial :</strong> ${esc(order.commercial.name)}</div>` : ''}
-      ${
-        order.contact_name
-          ? `<div class="contact-sub">
-              <div class="box-sublabel">Interlocuteur</div>
-              <div class="box-subtitle">${esc(order.contact_name)}</div>
-              ${order.contact_email ? `<div class="box-line">${esc(order.contact_email)}</div>` : ''}
-              ${order.contact_phone ? `<div class="box-line">Tél : ${esc(order.contact_phone)}</div>` : ''}
-            </div>`
-          : ''
-      }
-    </div>
-  `;
-
-  return `<!DOCTYPE html>
-<html lang="fr">
-<head>
-<meta charset="UTF-8" />
-<title>Bon de commande ${esc(order.order_number)}</title>
-<style>
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  html, body {
-    background: #ffffff !important;
-    color: #0f172a;
-    font-family: -apple-system, 'Segoe UI', Arial, sans-serif;
-    font-size: 12px;
-    line-height: 1.45;
-  }
-  .a4-wrap {
-    width: 100%;
-    background: #ffffff;
-    padding: 18px 20px 24px;
-  }
-  .header {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 20px;
-    border-bottom: 2px solid #0f172a;
-    padding-bottom: 16px;
-    margin-bottom: 20px;
-  }
-  .company-left {
-    display: flex;
-    align-items: flex-start;
-    gap: 12px;
-    max-width: 60%;
-  }
-  .logo {
-    width: 56px;
-    height: 56px;
-    object-fit: contain;
-    flex-shrink: 0;
-  }
-  .company-name {
-    font-size: 20px;
-    font-weight: 800;
-    color: #0f172a;
-    margin-bottom: 4px;
-  }
-  .company-line {
-    font-size: 11.5px;
-    color: #475569;
-  }
-  .company-tax {
-    font-size: 11px;
-    color: #64748b;
-    margin-top: 2px;
-  }
-  .doc-right {
-    text-align: right;
-  }
-  .doc-badge {
-    display: inline-block;
-    border: 1.5px solid #0f172a;
-    background: #ffffff;
-    padding: 9px 16px;
-    text-align: center;
-  }
-  .doc-badge-title {
-    font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 1.4px;
-    text-transform: uppercase;
-    color: #334155;
-    margin-bottom: 3px;
-  }
-  .doc-badge-num {
-    font-family: 'Courier New', Courier, monospace;
-    font-size: 17px;
-    font-weight: 800;
-    color: #0f172a;
-  }
-  .doc-meta {
-    margin-top: 10px;
-    font-size: 11.5px;
-    color: #475569;
-  }
-  .doc-meta div { margin-top: 2px; }
-  .doc-meta strong { color: #0f172a; font-weight: 600; }
-  .info-box {
-    border: 1px solid #cbd5e1;
-    background: #ffffff;
-    padding: 12px 14px;
-    max-width: 310px;
-    margin-bottom: 20px;
-  }
-  .box-label {
-    font-size: 10px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.9px;
-    color: #64748b;
-    margin-bottom: 4px;
-  }
-  .box-title {
-    font-size: 13.5px;
-    font-weight: 700;
-    color: #0f172a;
-    margin-bottom: 2px;
-  }
-  .box-line {
-    font-size: 11.5px;
-    color: #475569;
-  }
-  .contact-sub {
-    margin-top: 8px;
-    padding-top: 8px;
-    border-top: 1px solid #e2e8f0;
-  }
-  .box-sublabel {
-    font-size: 9.5px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.8px;
-    color: #94a3b8;
-    margin-bottom: 2px;
-  }
-  .box-subtitle {
-    font-size: 12px;
-    font-weight: 600;
-    color: #1e293b;
-  }
-  table.items {
-    width: 100%;
-    border-collapse: collapse;
-    background: #ffffff;
-    margin-bottom: 20px;
-  }
-  table.items thead tr {
-    border-top: 2px solid #0f172a;
-    border-bottom: 2px solid #0f172a;
-    background: #ffffff;
-  }
-  table.items th {
-    padding: 8px 6px;
-    font-size: 10px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.7px;
-    color: #334155;
-    text-align: left;
-    background: #ffffff;
-  }
-  table.items th.th-right { text-align: right; }
-  table.items tbody tr {
-    border-bottom: 1px solid #e2e8f0;
-    background: #ffffff;
-  }
-  table.items td {
-    padding: 8px 6px;
-    vertical-align: top;
-    font-size: 12px;
-    color: #1e293b;
-    background: #ffffff;
-  }
-  .col-idx { width: 28px; color: #64748b; font-size: 11px; }
-  .col-desc { font-weight: 500; color: #0f172a; }
-  .col-qty { width: 58px; text-align: right; font-variant-numeric: tabular-nums; }
-  .col-num { width: 120px; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
-  .col-total { font-weight: 700; color: #0f172a; }
-  .amt-num { display: inline-block; }
-  .amt-cur { display: inline-block; margin-left: 5px; font-size: 10.5px; color: #475569; font-weight: 600; }
-  .totals-row {
-    display: flex;
-    justify-content: flex-end;
-    margin-bottom: 20px;
-  }
-  .totals-box {
-    width: 280px;
-    background: #ffffff;
-  }
-  .tot-line {
-    display: flex;
-    justify-content: space-between;
-    align-items: baseline;
-    padding: 4px 0;
-    font-size: 12px;
-    color: #475569;
-  }
-  .tot-line .tot-val {
-    font-weight: 600;
-    color: #0f172a;
-    white-space: nowrap;
-  }
-  .tot-grand {
-    display: flex;
-    justify-content: space-between;
-    align-items: baseline;
-    border-top: 2px solid #0f172a;
-    margin-top: 6px;
-    padding-top: 8px;
-    font-size: 14px;
-    font-weight: 800;
-    color: #0f172a;
-  }
-  .tot-grand .amt-cur {
-    font-size: 12px;
-    color: #0f172a;
-    font-weight: 700;
-  }
-  .notes-box {
-    border: 1px solid #cbd5e1;
-    background: #ffffff;
-    padding: 10px 14px;
-    margin-bottom: 18px;
-  }
-  .notes-text {
-    font-size: 11.5px;
-    color: #334155;
-    white-space: pre-line;
-  }
-  .footer {
-    border-top: 1px solid #e2e8f0;
-    padding-top: 10px;
-    text-align: center;
-    font-size: 10.5px;
-    color: #64748b;
-  }
-</style>
-</head>
-<body>
-  <div class="a4-wrap">
-    <div class="header">
-      <div class="company-left">
-        ${logoHtml}
-        <div>
-          <div class="company-name">${esc(settings?.name ?? 'Mon Entreprise')}</div>
-          ${settings?.address ? `<div class="company-line">${esc(settings.address)}</div>` : ''}
-          ${settings?.city ? `<div class="company-line">${esc(settings.city)}</div>` : ''}
-          ${settings?.phone ? `<div class="company-line">Tél : ${esc(settings.phone)}</div>` : ''}
-          ${settings?.email ? `<div class="company-line">${esc(settings.email)}</div>` : ''}
-          ${settings?.tax_id ? `<div class="company-tax">NIF / NCC : ${esc(settings.tax_id)}</div>` : ''}
-        </div>
-      </div>
-      <div class="doc-right">
-        <div class="doc-badge">
-          <div class="doc-badge-title">BON DE COMMANDE</div>
-          <div class="doc-badge-num">${esc(order.order_number)}</div>
-        </div>
-        <div class="doc-meta">
-          <div><strong>Date :</strong> ${esc(date)}</div>
-          <div><strong>Statut :</strong> ${esc(ORDER_STATUS_LABELS[order.status])}</div>
-        </div>
-      </div>
-    </div>
-
-    ${customerBlock}
-
-    <table class="items">
-      <thead>
-        <tr>
-          <th style="width:28px;">#</th>
-          <th>Désignation</th>
-          <th class="th-right" style="width:58px;">Qté</th>
-          <th class="th-right" style="width:120px;">Prix U.</th>
-          <th class="th-right" style="width:120px;">Total</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${rowsHtml}
-      </tbody>
-    </table>
-
-    <div class="totals-row doc-section">
-      <div class="totals-box">
-        <div class="tot-line">
-          <span>Sous-total HT</span>
-          <span class="tot-val">${moneyHtml(order.subtotal)}</span>
-        </div>
-        ${
-          order.tax_rate > 0
-            ? `<div class="tot-line">
-                <span>TVA (${esc(String(order.tax_rate))}%)</span>
-                <span class="tot-val">${moneyHtml(order.tax_amount)}</span>
-              </div>`
-            : ''
-        }
-        <div class="tot-grand">
-          <span>TOTAL TTC</span>
-          <span>${moneyHtml(order.total)}</span>
-        </div>
-      </div>
-    </div>
-
-    ${
-      order.notes
-        ? `<div class="notes-box doc-section">
-            <div class="box-label">Notes</div>
-            <div class="notes-text">${esc(order.notes)}</div>
-          </div>`
-        : ''
-    }
-
-    ${
-      settings?.invoice_footer
-        ? `<div class="footer">${esc(settings.invoice_footer)}</div>`
-        : ''
-    }
-  </div>
-</body>
-</html>`;
-}
 
 export function OrderDetail({
   orderId,
@@ -525,6 +179,8 @@ export function OrderDetail({
   onNavigate,
   onValidate,
   onConvertToReceipt,
+  onSettleSale,
+  onFindSaleForOrder,
   onUpdateSalePaymentMethod,
   canValidate,
   families,
@@ -550,6 +206,7 @@ export function OrderDetail({
   const [showCustomerTicketModal, setShowCustomerTicketModal] = useState(false);
   const [showConvertModal, setShowConvertModal] = useState(false);
   const [autoCreatedSale, setAutoCreatedSale] = useState<PosSale | null>(null);
+  const [resolvedRemoteSale, setResolvedRemoteSale] = useState<PosSale | null>(null);
   const [openCaissePrompt, setOpenCaissePrompt] = useState<{
     reason?: string;
     pendingAction?: 'validate' | 'convert';
@@ -581,7 +238,7 @@ export function OrderDetail({
       (!order?.location_id || !activeCaisse.location_id || activeCaisse.location_id === order.location_id),
   ) || matchingOpenCaisses.length > 0;
 
-  const linkedCashReceipt = useMemo(() => {
+  const linkedCashReceiptFromList = useMemo(() => {
     if (!order) return null;
     return (
       posSales.find(
@@ -591,6 +248,21 @@ export function OrderDetail({
       ) ?? null
     );
   }, [order, posSales]);
+
+  useEffect(() => {
+    let active = true;
+    if (!order || order.status !== 'convertie' || linkedCashReceiptFromList || !onFindSaleForOrder) {
+      return;
+    }
+    void onFindSaleForOrder(order.order_number, order.notes).then(found => {
+      if (active && found) setResolvedRemoteSale(found);
+    });
+    return () => {
+      active = false;
+    };
+  }, [order?.id, order?.status, order?.order_number, order?.notes, linkedCashReceiptFromList, onFindSaleForOrder]);
+
+  const linkedCashReceipt = linkedCashReceiptFromList ?? resolvedRemoteSale;
 
   async function handleValidate(caisseOverride?: Caisse) {
     if (!onValidate || !order) return;
@@ -701,14 +373,13 @@ export function OrderDetail({
   }
 
   async function exportOrderPdf() {
-    if (!order) return;
+    if (!order || !customerTicketHtml) return;
     setPdfSaving(true);
     setPdfError(null);
     try {
-      const html = buildOrderA4Html(order, settings);
-      await exportHtmlToPdf(html, `commande_${order.order_number}.pdf`, 'a4');
+      await exportHtmlToPdf(customerTicketHtml, `bon_commande_${order.order_number}.pdf`, 'receipt');
     } catch (err) {
-      setPdfError(err instanceof Error ? err.message : 'Erreur lors de la génération du PDF A4.');
+      setPdfError(err instanceof Error ? err.message : 'Erreur lors de la génération du PDF 80mm.');
     } finally {
       setPdfSaving(false);
     }
@@ -792,17 +463,18 @@ export function OrderDetail({
           <button
             onClick={printCustomerCopy}
             className="flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 transition"
-            title="Imprimer le ticket client"
+            title="Aperçu et impression du bon de commande 80mm"
           >
             <Printer className="h-3.5 w-3.5" />
-            Ticket client
+            Bon 80mm
           </button>
           <button
             onClick={exportOrderPdf}
             disabled={pdfSaving}
             className="flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 transition disabled:opacity-50"
+            title="Télécharger le bon de commande au format PDF 80mm"
           >
-            <FileDown className="h-4 w-4" /> {pdfSaving ? 'PDF…' : 'PDF A4'}
+            <FileDown className="h-4 w-4" /> {pdfSaving ? 'PDF…' : 'PDF 80mm'}
           </button>
         </div>
       </div>
@@ -838,43 +510,98 @@ export function OrderDetail({
       )}
 
       {/* Linked cash receipt banner when already converted */}
-      {order.status === 'convertie' && linkedCashReceipt && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-950">
-          <div className="flex items-center gap-2.5">
-            <Receipt className="h-4 w-4 shrink-0 text-emerald-600" />
-            <span>
-              Convertie en reçu de caisse{' '}
-              <strong className="font-mono">{linkedCashReceipt.sale_number}</strong>
-              {' '}({new Date(linkedCashReceipt.created_at).toLocaleString('fr-FR', {
-                day: '2-digit',
-                month: '2-digit',
-                year: 'numeric',
-                hour: '2-digit',
-                minute: '2-digit',
-              })})
-            </span>
+      {order.status === 'convertie' && linkedCashReceipt && (() => {
+        const payStatus = getPosSalePaymentStatus(linkedCashReceipt);
+        const cur = settings?.currency ?? 'FCFA';
+        const isUnsettled = payStatus.remaining > 0;
+        return (
+          <div
+            className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
+              isUnsettled
+                ? 'border-amber-300 bg-amber-50 text-amber-950'
+                : 'border-emerald-200 bg-emerald-50 text-emerald-950'
+            }`}
+          >
+            <div className="flex flex-wrap items-center gap-2.5">
+              <Receipt className={`h-4 w-4 shrink-0 ${isUnsettled ? 'text-amber-600' : 'text-emerald-600'}`} />
+              <span>
+                Convertie en reçu de caisse{' '}
+                <strong className="font-mono">{linkedCashReceipt.sale_number}</strong>
+                {' '}({new Date(linkedCashReceipt.created_at).toLocaleString('fr-FR', {
+                  day: '2-digit',
+                  month: '2-digit',
+                  year: 'numeric',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })})
+              </span>
+              {payStatus.status === 'non_regle' ? (
+                <button
+                  type="button"
+                  onClick={() => setAutoCreatedSale(linkedCashReceipt)}
+                  className="inline-flex items-center gap-1 rounded-full bg-amber-200/80 px-2.5 py-0.5 text-[11px] font-bold text-amber-900 hover:bg-amber-300/80 transition"
+                  title="Cliquer pour régler ce reçu"
+                >
+                  <Clock className="h-3 w-3" />
+                  Non réglé · {fmt(payStatus.remaining)} {cur}
+                </button>
+              ) : payStatus.status === 'partiel' ? (
+                <button
+                  type="button"
+                  onClick={() => setAutoCreatedSale(linkedCashReceipt)}
+                  className="inline-flex items-center gap-1 rounded-full bg-amber-200/80 px-2.5 py-0.5 text-[11px] font-bold text-amber-900 hover:bg-amber-300/80 transition"
+                  title="Cliquer pour compléter le règlement"
+                >
+                  <Clock className="h-3 w-3" />
+                  Partiel · Reste {fmt(payStatus.remaining)} {cur}
+                </button>
+              ) : (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-200/80 px-2.5 py-0.5 text-[11px] font-bold text-emerald-900">
+                  <CheckCircle2 className="h-3 w-3" />
+                  Réglé
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {isUnsettled && onSettleSale && (
+                <button
+                  type="button"
+                  onClick={() => setAutoCreatedSale(linkedCashReceipt)}
+                  className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-emerald-500 active:scale-95 transition"
+                >
+                  <Banknote className="h-3.5 w-3.5" />
+                  Régler le reçu
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => printLinkedReceipt(linkedCashReceipt)}
+                className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                  isUnsettled
+                    ? 'border border-amber-300 bg-white text-amber-900 hover:bg-amber-100'
+                    : 'bg-emerald-600 text-white hover:bg-emerald-500'
+                }`}
+              >
+                <Printer className="h-3.5 w-3.5" />
+                Imprimer le reçu
+              </button>
+              <button
+                type="button"
+                onClick={() => void exportLinkedReceiptPdf(linkedCashReceipt)}
+                disabled={receiptPdfSaving}
+                className={`flex items-center gap-1.5 rounded-lg border bg-white px-3 py-1.5 text-xs font-semibold transition disabled:opacity-50 ${
+                  isUnsettled
+                    ? 'border-amber-300 text-amber-900 hover:bg-amber-100'
+                    : 'border-emerald-300 text-emerald-800 hover:bg-emerald-100'
+                }`}
+              >
+                <FileDown className="h-3.5 w-3.5" />
+                {receiptPdfSaving ? 'PDF…' : 'PDF reçu'}
+              </button>
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => printLinkedReceipt(linkedCashReceipt)}
-              className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 transition"
-            >
-              <Printer className="h-3.5 w-3.5" />
-              Imprimer le reçu
-            </button>
-            <button
-              type="button"
-              onClick={() => void exportLinkedReceiptPdf(linkedCashReceipt)}
-              disabled={receiptPdfSaving}
-              className="flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition disabled:opacity-50"
-            >
-              <FileDown className="h-3.5 w-3.5" />
-              {receiptPdfSaving ? 'PDF…' : 'PDF reçu'}
-            </button>
-          </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Customer + commercial info */}
       <div className="rounded-xl border border-gray-200 bg-white p-5">
@@ -1024,6 +751,19 @@ export function OrderDetail({
             Convertir en reçu de caisse
           </button>
         )}
+        {order.status === 'convertie' &&
+          linkedCashReceipt &&
+          getPosSalePaymentStatus(linkedCashReceipt).remaining > 0 &&
+          onSettleSale && (
+            <button
+              type="button"
+              onClick={() => setAutoCreatedSale(linkedCashReceipt)}
+              className="flex items-center gap-2 rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-500 active:scale-95 transition"
+            >
+              <Banknote className="h-4 w-4" />
+              Régler le reçu de caisse
+            </button>
+          )}
       </div>
 
       {/* Per-printer dispatch modal */}
@@ -1071,7 +811,7 @@ export function OrderDetail({
               <div className="flex items-center gap-2">
                 <Printer className="h-4 w-4 text-blue-600" />
                 <div>
-                  <h2 className="text-sm font-bold text-gray-900">Ticket client (80mm)</h2>
+                  <h2 className="text-sm font-bold text-gray-900">Bon de commande (80mm)</h2>
                   <p className="text-xs text-gray-500">{order.order_number}</p>
                 </div>
               </div>
@@ -1132,8 +872,8 @@ export function OrderDetail({
         </div>
       )}
 
-      {/* Convert validated order to POS cash receipt modal */}
-      {(showConvertModal || autoCreatedSale) && onConvertToReceipt && (
+      {/* Convert validated order or settle linked POS cash receipt modal */}
+      {((showConvertModal && onConvertToReceipt) || autoCreatedSale) && (
         <ConvertOrderToReceiptModal
           order={order}
           activeCaisse={activeCaisse}
@@ -1142,10 +882,20 @@ export function OrderDetail({
           products={products}
           initialSale={autoCreatedSale}
           onConvert={async (id, payload) => {
+            if (!onConvertToReceipt) return null;
             const sale = await onConvertToReceipt(id, payload);
             await reloadOrder();
             return sale;
           }}
+          onSettleSale={
+            onSettleSale
+              ? async (saleId, tenders) => {
+                  const updated = await onSettleSale(saleId, tenders);
+                  if (updated) setResolvedRemoteSale(updated);
+                  return updated;
+                }
+              : undefined
+          }
           onUpdatePaymentMethod={onUpdateSalePaymentMethod}
           onOpenPos={() => onNavigate({ page: 'pos' })}
           onClose={() => {

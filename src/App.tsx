@@ -174,7 +174,7 @@ function AppShell({
   const activeContract = salesContracts.find(c => c.is_active) ?? null;
   const { fetchForCustomer, record: recordPayment } = usePayments();
   const { fetchForSupplier: fetchSupplierPayments, record: recordSupplierPayment, remove: removeSupplierPayment } = useSupplierPayments(effectiveTenantId);
-  const { sales: posSales, fetchSales, createSale, updateSalePaymentMethod, deleteSale, returnSaleItems } = usePosSales(effectivePosLocationId, effectiveTenantId);
+  const { sales: posSales, fetchSales, fetchSaleForOrder, createSale, settleSale, updateSalePaymentMethod, deleteSale, returnSaleItems } = usePosSales(effectivePosLocationId, effectiveTenantId);
   const { movements, loading: movementsLoading, fetchMovements, addMovement, validateInventory } = useStock(activeLocationId);
   const { caisses, activeCaisse, refetch: refetchCaisses, openCaisse, closeCaisse, deleteCaisse } = useCaisses(effectivePosLocationId);
   const { closings, loading: closingsLoading, fetchClosings, computeExpected, computeProductSales, computePosJournal, computeInvoiceJournal, computePaymentSummary, computeCashSummary, saveClosing, caisseId: caisseClosingCaisseId, setCaisseId: setCaisseClosingCaisseId } = useCaisseClosing(effectivePosLocationId, effectiveTenantId);
@@ -309,6 +309,7 @@ function AppShell({
       null;
     const sale = await convertToCashReceipt(orderId, createSale, {
       caisse_id: resolvedCaisse.id,
+      tenders: [],
       validateFirst: true,
       products,
       location_id: resolvedLocId,
@@ -441,6 +442,7 @@ function AppShell({
               refetchProducts();
               return sale;
             }}
+            onSettleSale={settleSale}
             onHoldCart={saveHeldCart}
             onDeleteHeldCart={removeHeldCart}
             isAdmin={isAdmin}
@@ -584,6 +586,8 @@ function AppShell({
             canValidate={isAdmin || isGerant || isCaissier}
             onValidate={handleValidateOrder}
             onConvertToReceipt={handleConvertOrderToReceipt}
+            onSettleSale={settleSale}
+            onFindSaleForOrder={fetchSaleForOrder}
             onUpdateSalePaymentMethod={updateSalePaymentMethod}
             onMarkItemsPrinted={markItemsPrinted}
             activeCaisse={activeCaisse}
@@ -591,6 +595,7 @@ function AppShell({
             onOpenCaisse={openCaisse}
             locations={isAdmin ? activeLocations : activeLocations.filter(l => l.id === effectivePosLocationId)}
             activeLocationId={effectivePosLocationId}
+            posSales={posSales}
             {...(isAdmin || isSuperAdmin ? {
               onDelete: async id => { await removeOrder(id); }
             } : {})}
@@ -626,6 +631,8 @@ function AppShell({
             canValidate={isAdmin || isGerant || isCaissier}
             onValidate={handleValidateOrder}
             onConvertToReceipt={handleConvertOrderToReceipt}
+            onSettleSale={settleSale}
+            onFindSaleForOrder={fetchSaleForOrder}
             onUpdateSalePaymentMethod={updateSalePaymentMethod}
             families={families}
             products={products}

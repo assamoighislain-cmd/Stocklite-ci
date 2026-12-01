@@ -160,63 +160,82 @@ export async function exportPortalOrderPdf(params: {
   const items = order.items ?? [];
 
   const html = `
-    ${BASE_DOC_STYLE}
-    <div class="doc-header">
-      ${renderCompanyBlock(settings, tenantName)}
-      <div>
-        <div class="doc-title">Bon de Commande</div>
-        <div class="muted" style="text-align:right;margin-top:3px;">N° <strong>${esc(order.order_number)}</strong></div>
-        <div class="muted" style="text-align:right;">Date : ${fmtDate(order.date)}</div>
-        <div class="muted" style="text-align:right;">Statut : ${esc(ORDER_STATUS_LABELS[order.status])}</div>
-      </div>
-    </div>
+    <style>
+      * { margin: 0; padding: 0; box-sizing: border-box; }
+      html, body {
+        font-family: 'Courier New', Courier, monospace;
+        font-size: 12px;
+        color: #000000;
+        background: #ffffff !important;
+        line-height: 1.35;
+      }
+      .company { text-align: center; font-weight: 900; font-size: 14.5px; letter-spacing: 0.6px; text-transform: uppercase; color: #000000; }
+      .sub { text-align: center; font-size: 10.5px; font-weight: 700; color: #111111; margin-top: 1px; }
+      .title { text-align: center; font-weight: 900; font-size: 13.5px; letter-spacing: 1px; text-transform: uppercase; margin-top: 2px; color: #000000; }
+      .meta { text-align: center; font-size: 11px; font-weight: 700; color: #111111; margin-top: 2px; }
+      .customer { text-align: center; font-size: 12px; font-weight: 800; color: #000000; margin-top: 3px; }
+      .sep { border: none; border-top: 1px dashed #000000; margin: 5px 0; }
+      .sep-solid { border: none; border-top: 2px solid #000000; margin: 5px 0; }
+      table { width: 100%; border-collapse: collapse; background: #ffffff !important; }
+      td { padding: 2.5px 2px; vertical-align: top; font-size: 11.5px; font-weight: 700; background: #ffffff !important; color: #000000; }
+      .items-header td { font-weight: 900; font-size: 10px; text-transform: uppercase; border-bottom: 1.5px solid #000000; padding-bottom: 3px; }
+      .qty { width: 11%; text-align: center; }
+      .desc { width: 45%; }
+      .pu { width: 21%; text-align: right; white-space: nowrap; }
+      .amt { width: 23%; text-align: right; white-space: nowrap; }
+      .totals td { padding: 2px 2px; }
+      .totals .lbl { text-align: left; }
+      .totals .val { text-align: right; white-space: nowrap; }
+      .totals .big { font-weight: 900; font-size: 14px; border-top: 1px solid #000000; padding-top: 4px; }
+      .notes { font-size: 11px; color: #111111; }
+      .footer { text-align: center; font-size: 10px; font-weight: 700; color: #222222; margin-top: 6px; }
+    </style>
 
-    <div class="meta-grid">
-      ${renderCustomerBlock(customer)}
-      <div class="meta-box">
-        <div class="meta-label">Contact & Instructions</div>
-        ${order.contact_name ? `<div><strong>${esc(order.contact_name)}</strong></div>` : ''}
-        ${order.contact_phone ? `<div class="muted">Tél : ${esc(order.contact_phone)}</div>` : ''}
-        ${order.contact_email ? `<div class="muted">${esc(order.contact_email)}</div>` : ''}
-        ${order.notes ? `<div class="muted" style="margin-top:4px;">Note : ${esc(order.notes)}</div>` : '<div class="muted">Aucune instruction particulière</div>'}
-      </div>
-    </div>
+    <div class="company">${esc(settings?.name || tenantName || 'Stocklite')}</div>
+    ${settings?.address ? `<div class="sub">${esc(settings.address)}${settings.city ? ', ' + esc(settings.city) : ''}</div>` : ''}
+    ${settings?.phone ? `<div class="sub">Tél : ${esc(settings.phone)}</div>` : ''}
+
+    <hr class="sep-solid" />
+
+    <div class="title">Bon de commande</div>
+    <div class="meta"><strong>${esc(order.order_number)}</strong> · ${fmtDate(order.date)}</div>
+    <div class="meta">Statut : <strong>${esc(ORDER_STATUS_LABELS[order.status].toUpperCase())}</strong></div>
+    <div class="customer">Client : ${esc(customer.name)}</div>
+    ${order.contact_name ? `<div class="meta">Contact : ${esc(order.contact_name)}${order.contact_phone ? ' · ' + esc(order.contact_phone) : ''}</div>` : ''}
+
+    <hr class="sep-solid" />
 
     <table>
-      <thead>
+      <tr class="items-header">
+        <td class="qty">Qté</td>
+        <td class="desc">Article</td>
+        <td class="pu">P.U.</td>
+        <td class="amt">Total</td>
+      </tr>
+      ${items.map(it => `
         <tr>
-          <th style="width:40px;">#</th>
-          <th>Désignation</th>
-          <th class="num" style="width:80px;">Qté</th>
-          <th class="num" style="width:110px;">Prix unitaire</th>
-          <th class="num" style="width:120px;">Montant</th>
+          <td class="qty">${esc(String(it.quantity))}</td>
+          <td class="desc">${esc(it.description)}</td>
+          <td class="pu">${esc(new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 0 }).format(Number(it.unit_price) || 0).replace(/[\u202F\u00A0]/g, ' '))}</td>
+          <td class="amt">${esc(new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 0 }).format(Number(it.quantity) * Number(it.unit_price) || 0).replace(/[\u202F\u00A0]/g, ' '))}</td>
         </tr>
-      </thead>
-      <tbody>
-        ${items.map((it, idx) => `
-          <tr class="doc-row">
-            <td>${idx + 1}</td>
-            <td>${esc(it.description)}</td>
-            <td class="num">${it.quantity}</td>
-            <td class="num">${fmtMoney(it.unit_price, currency)}</td>
-            <td class="num"><strong>${fmtMoney(it.quantity * it.unit_price, currency)}</strong></td>
-          </tr>
-        `).join('')}
-      </tbody>
+      `).join('')}
     </table>
 
-    <div class="totals">
-      <div class="totals-row"><span>Sous-total HT</span><span>${fmtMoney(order.subtotal, currency)}</span></div>
-      ${order.tax_amount > 0 ? `<div class="totals-row"><span>TVA (${order.tax_rate}%)</span><span>${fmtMoney(order.tax_amount, currency)}</span></div>` : ''}
-      <div class="totals-row totals-final"><span>Total commande</span><span>${fmtMoney(order.total, currency)}</span></div>
-    </div>
+    <hr class="sep" />
 
-    <div class="footer-note">
-      Document généré depuis l'Espace Client · ${esc(settings?.name || tenantName || 'Stocklite')}
-    </div>
+    <table class="totals">
+      <tr><td class="lbl">Sous-total HT</td><td class="val">${fmtMoney(order.subtotal, currency)}</td></tr>
+      ${order.tax_amount > 0 ? `<tr><td class="lbl">TVA (${order.tax_rate}%)</td><td class="val">${fmtMoney(order.tax_amount, currency)}</td></tr>` : ''}
+      <tr><td class="lbl big">TOTAL TTC</td><td class="val big">${fmtMoney(order.total, currency)}</td></tr>
+    </table>
+
+    ${order.notes ? `<hr class="sep" /><p class="notes"><b>Notes :</b> ${esc(order.notes)}</p>` : ''}
+    <hr class="sep" />
+    <div class="footer">${esc(settings?.invoice_footer || settings?.name || tenantName || 'Stocklite')}</div>
   `;
 
-  await exportHtmlToPdf(html, `${order.order_number}.pdf`, 'a4');
+  await exportHtmlToPdf(html, `${order.order_number}.pdf`, 'receipt');
 }
 
 export async function exportPortalInvoicePdf(params: {

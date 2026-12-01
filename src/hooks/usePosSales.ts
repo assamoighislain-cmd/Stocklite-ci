@@ -1,9 +1,9 @@
 import { useState, useCallback, useEffect } from 'react';
-import { supabase } from '../lib/supabase';
+import { supabase, ensureValidSession } from '../lib/supabase';
 import type { PosSale, PosSaleItem, PosPayment, PaymentMethod, Customer } from '../types';
 import { translateError } from '../lib/translateError';
 import {
-  queueSale, getQueuedSalesForTenant, removeQueuedSale,
+  queueSale, getQueuedSales, getQueuedSalesForTenant, removeQueuedSale,
   decrementCachedStock, restoreCachedStock, cacheSales, getCachedSales, cacheSaleLocally,
   OFFLINE_QUEUE_EVENT, broadcastTabSync, type QueuedSale,
 } from '../lib/offlineDb';
@@ -58,7 +58,7 @@ export function usePosSales(locationId?: string | null, tenantId?: string | null
     }
 
     try {
-      let query = supabase.from('pos_sales').select('*').order('created_at', { ascending: false }).limit(100);
+      let query = supabase.from('pos_sales').select('*').order('created_at', { ascending: false }).limit(300);
       if (locationId) query = query.eq('location_id', locationId);
       const { data: rows, error } = await query;
       if (error) {
@@ -81,15 +81,15 @@ export function usePosSales(locationId?: string | null, tenantId?: string | null
       const itemsMap = new Map<string, PosSaleItem[]>();
       const payMap = new Map<string, PosPayment[]>();
       if (saleIds.length) {
-        const [{ data: allItems }, { data: allPays }] = await Promise.all([
+        const [itemsRes, paysRes] = await Promise.all([
           supabase.from('pos_sale_items').select('*').in('sale_id', saleIds),
           supabase.from('pos_payments').select('*').in('sale_id', saleIds),
         ]);
-        for (const it of (allItems ?? []) as PosSaleItem[]) {
+        for (const it of (itemsRes.data ?? []) as PosSaleItem[]) {
           const arr = itemsMap.get(it.sale_id) ?? [];
           arr.push(it); itemsMap.set(it.sale_id, arr);
         }
-        for (const p of (allPays ?? []) as PosPayment[]) {
+        for (const p of (paysRes.data ?? []) as PosPayment[]) {
           const arr = payMap.get(p.sale_id) ?? [];
           arr.push(p); payMap.set(p.sale_id, arr);
         }
@@ -367,29 +367,256 @@ export function usePosSales(locationId?: string | null, tenantId?: string | null
     await fetchSales();
   }
 
+  const fetchSaleById = useCallback(async (saleId: string): Promise<PosSale | null> => {
+    const localMatch = sales.find(s => s.id === saleId) ?? null;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      if (localMatch) return localMatch;
+      const cached = await getCachedSales<PosSale>();
+      return cached.find(s => s.id === saleId) ?? null;
+    }
+    try {
+      const { data: row, error } = await supabase.from('pos_sales').select('*').eq('id', saleId).maybeSingle();
+      if (error || !row) return localMatch;
+      const saleRow = row as PosSale;
+      const [itemsRes, paysRes, custRes] = await Promise.all([
+        supabase.from('pos_sale_items').select('*').eq('sale_id', saleId),
+        supabase.from('pos_payments').select('*').eq('sale_id', saleId),
+        saleRow.customer_id
+          ? supabase.from('customers').select('*').eq('id', saleRow.customer_id).maybeSingle()
+          : Promise.resolve({ data: null }),
+      ]);
+      return {
+        ...saleRow,
+        customer: (custRes.data as Customer | null) ?? undefined,
+        items: (itemsRes.data ?? []) as PosSaleItem[],
+        payments: (paysRes.data ?? []) as PosPayment[],
+      };
+    } catch {
+      return localMatch;
+    }
+  }, [sales]);
+
+  const fetchSaleForOrder = useCallback(
+    async (orderNumber: string, orderNotes?: string | null): Promise<PosSale | null> => {
+      const inMemory = sales.find(
+        s =>
+          (s.notes && s.notes.includes(orderNumber)) ||
+          (orderNotes && orderNotes.includes(s.sale_number)),
+      );
+      if (inMemory) return inMemory;
+
+      const receiptMatch = orderNotes?.match(/POS-[A-Z0-9-]+/i);
+      const saleNumberFromNotes = receiptMatch?.[0]?.toUpperCase() ?? null;
+
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        const cached = await getCachedSales<PosSale>();
+        return (
+          cached.find(
+            s =>
+              (saleNumberFromNotes && s.sale_number.toUpperCase() === saleNumberFromNotes) ||
+              (s.notes && s.notes.includes(orderNumber)),
+          ) ?? null
+        );
+      }
+
+      try {
+        let row: PosSale | null = null;
+        if (saleNumberFromNotes) {
+          const { data } = await supabase
+            .from('pos_sales')
+            .select('*')
+            .eq('sale_number', saleNumberFromNotes)
+            .maybeSingle();
+          if (data) row = data as PosSale;
+        }
+        if (!row && orderNumber) {
+          const { data } = await supabase
+            .from('pos_sales')
+            .select('*')
+            .ilike('notes', `%${orderNumber}%`)
+            .order('created_at', { ascending: false })
+            .limit(1)
+            .maybeSingle();
+          if (data) row = data as PosSale;
+        }
+        if (!row) return null;
+
+        const [itemsRes, paysRes, custRes] = await Promise.all([
+          supabase.from('pos_sale_items').select('*').eq('sale_id', row.id),
+          supabase.from('pos_payments').select('*').eq('sale_id', row.id),
+          row.customer_id
+            ? supabase.from('customers').select('*').eq('id', row.customer_id).maybeSingle()
+            : Promise.resolve({ data: null }),
+        ]);
+
+        const enriched: PosSale = {
+          ...row,
+          customer: (custRes.data as Customer | null) ?? undefined,
+          items: (itemsRes.data ?? []) as PosSaleItem[],
+          payments: (paysRes.data ?? []) as PosPayment[],
+        };
+        setSales(prev => (prev.some(s => s.id === enriched.id) ? prev : [enriched, ...prev]));
+        await cacheSaleLocally(enriched);
+        return enriched;
+      } catch {
+        return null;
+      }
+    },
+    [sales],
+  );
+
+  async function settleSale(saleId: string, tenders: TenderInput[]): Promise<PosSale | null> {
+    const validTenders = tenders
+      .map(t => ({
+        method: t.method,
+        amount: Math.round((Number(t.amount) || 0) * 100) / 100,
+        reference: (t.reference ?? '').trim(),
+      }))
+      .filter(t => t.amount > 0);
+
+    if (validTenders.length === 0) {
+      throw new Error('Veuillez saisir au moins un montant de règlement supérieur à 0.');
+    }
+
+    const now = new Date().toISOString();
+    const payRows: PosPayment[] = validTenders.map(t => ({
+      id: crypto.randomUUID(),
+      sale_id: saleId,
+      method: t.method,
+      amount: t.amount,
+      reference: t.reference,
+      created_at: now,
+    }));
+
+    // Check if this sale is still queued offline (not yet pushed to Supabase)
+    const allQueued = await getQueuedSales();
+    const queuedMatch = allQueued.find(q => q.localId === saleId);
+    if (queuedMatch) {
+      const payload = queuedMatch.payload as CreateSaleInput;
+      const updatedQueued: QueuedSale = {
+        ...queuedMatch,
+        payload: {
+          ...payload,
+          tenders: [...(payload.tenders ?? []), ...validTenders],
+        },
+      };
+      await queueSale(updatedQueued);
+      const existing = sales.find(s => s.id === saleId) ?? null;
+      const updatedSale: PosSale | null = existing
+        ? { ...existing, payments: [...(existing.payments ?? []), ...payRows] }
+        : null;
+      if (updatedSale) {
+        setSales(prev => prev.map(s => (s.id === saleId ? updatedSale : s)));
+        await cacheSaleLocally(updatedSale);
+      }
+      broadcastTabSync({ type: 'data-mutated', domains: ['posSales'], timestamp: Date.now() });
+      return updatedSale;
+    }
+
+    const existingBefore = sales.find(s => s.id === saleId) ?? null;
+    const saleTenantId =
+      (existingBefore as (PosSale & { tenant_id?: string | null }) | null)?.tenant_id ??
+      tenantId ??
+      null;
+
+    if (typeof navigator !== 'undefined' && navigator.onLine) {
+      await ensureValidSession();
+
+      const buildPayload = (includeUpdatedAt: boolean, includeTenantId: boolean) =>
+        payRows.map(p => ({
+          id: p.id,
+          sale_id: p.sale_id,
+          method: p.method,
+          amount: p.amount,
+          reference: p.reference,
+          created_at: now,
+          ...(includeUpdatedAt ? { updated_at: now } : {}),
+          ...(includeTenantId && saleTenantId ? { tenant_id: saleTenantId } : {}),
+        }));
+
+      let { error } = await supabase.from('pos_payments').insert(buildPayload(true, Boolean(saleTenantId)));
+
+      // Fallback if schema differs (e.g. updated_at or tenant_id column absent/restricted)
+      if (error && /column .* does not exist|schema cache/i.test(error.message)) {
+        const retry = await supabase.from('pos_payments').insert(buildPayload(false, false));
+        error = retry.error;
+      }
+
+      if (error) {
+        throw new Error(translateError(error.message));
+      }
+    }
+
+    const optimisticSale: PosSale | null = existingBefore
+      ? {
+          ...existingBefore,
+          payments: [...(existingBefore.payments ?? []), ...payRows],
+        }
+      : null;
+
+    if (optimisticSale) {
+      setSales(prev => prev.map(s => (s.id === saleId ? optimisticSale : s)));
+      await cacheSaleLocally(optimisticSale);
+    }
+
+    let authoritativeSale: PosSale | null = optimisticSale;
+    if (typeof navigator !== 'undefined' && navigator.onLine) {
+      broadcastTabSync({ type: 'data-mutated', domains: ['posSales'], timestamp: Date.now() });
+      const fetched = await fetchSaleById(saleId);
+      if (fetched && (fetched.payments?.length ?? 0) > 0) {
+        authoritativeSale = fetched;
+        setSales(prev =>
+          prev.some(s => s.id === fetched.id)
+            ? prev.map(s => (s.id === fetched.id ? fetched : s))
+            : [fetched, ...prev],
+        );
+        await cacheSaleLocally(fetched);
+      }
+      void fetchSales();
+    }
+
+    return authoritativeSale;
+  }
+
   async function updateSalePaymentMethod(
     saleId: string,
     method: PaymentMethod,
     reference = '',
+    amount?: number,
   ): Promise<void> {
     const now = new Date().toISOString();
+    const hasAmount = typeof amount === 'number' && Number.isFinite(amount) && amount >= 0;
+    const currentSale = sales.find(s => s.id === saleId);
+    const hasExistingPayment = (currentSale?.payments?.length ?? 0) > 0;
+
+    if (!hasExistingPayment) {
+      if (hasAmount && amount > 0) {
+        await settleSale(saleId, [{ method, amount, reference }]);
+      }
+      return;
+    }
+
     setSales(prev =>
       prev.map(s =>
         s.id === saleId
           ? {
               ...s,
               payments: (s.payments ?? []).map((p, idx) =>
-                idx === 0 ? { ...p, method, reference } : p,
+                idx === 0 ? { ...p, method, reference, ...(hasAmount ? { amount } : {}) } : p,
               ),
             }
           : s,
       ),
     );
     if (typeof navigator !== 'undefined' && navigator.onLine) {
-      const { error } = await supabase
-        .from('pos_payments')
-        .update({ method, reference, updated_at: now })
-        .eq('sale_id', saleId);
+      await ensureValidSession();
+      const firstPaymentId = currentSale?.payments?.[0]?.id;
+      const patch: Record<string, unknown> = { method, reference, updated_at: now };
+      if (hasAmount) patch.amount = amount;
+      const query = firstPaymentId
+        ? supabase.from('pos_payments').update(patch).eq('id', firstPaymentId)
+        : supabase.from('pos_payments').update(patch).eq('sale_id', saleId);
+      const { error } = await query;
       if (error) throw new Error(translateError(error.message));
       broadcastTabSync({ type: 'data-mutated', domains: ['posSales'], timestamp: Date.now() });
       await fetchSales();
@@ -400,7 +627,9 @@ export function usePosSales(locationId?: string | null, tenantId?: string | null
     sales,
     loading,
     fetchSales,
+    fetchSaleForOrder,
     createSale,
+    settleSale,
     updateSalePaymentMethod,
     pendingCount,
     queuedSales,
@@ -409,4 +638,28 @@ export function usePosSales(locationId?: string | null, tenantId?: string | null
     deleteSale,
     returnSaleItems,
   };
+}
+
+export type PosSalePaymentStatus = 'regle' | 'partiel' | 'non_regle';
+
+export function getPosSalePaymentStatus(sale: Pick<PosSale, 'total' | 'payments'>): {
+  status: PosSalePaymentStatus;
+  total: number;
+  totalPaid: number;
+  remaining: number;
+  change: number;
+} {
+  const total = Math.max(0, Math.round(Number(sale.total) || 0));
+  const totalPaid = Math.round(
+    (sale.payments ?? []).reduce((sum, p) => sum + (Number(p.amount) || 0), 0),
+  );
+  const remaining = Math.max(0, total - totalPaid);
+  const change = Math.max(0, totalPaid - total);
+  const status: PosSalePaymentStatus =
+    total === 0 || remaining <= 0
+      ? 'regle'
+      : totalPaid > 0
+        ? 'partiel'
+        : 'non_regle';
+  return { status, total, totalPaid, remaining, change };
 }
