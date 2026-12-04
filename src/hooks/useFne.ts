@@ -24,7 +24,16 @@ function mapTaxRate(taxRate: number): string[] {
   return ['TVAC'];
 }
 
-type FnePaymentMethod = 'cash' | 'card' | 'check' | 'mobile-money' | 'transfer' | 'deferred';
+export type FnePaymentMethod = 'cash' | 'card' | 'check' | 'mobile-money' | 'transfer' | 'deferred';
+
+export const FNE_PAYMENT_METHOD_LABELS: Record<FnePaymentMethod, string> = {
+  cash: 'Espèces',
+  card: 'Carte bancaire',
+  check: 'Chèque',
+  'mobile-money': 'Mobile Money',
+  transfer: 'Virement bancaire',
+  deferred: 'À terme',
+};
 
 function mapPaymentMethod(method: PaymentMethod | undefined): FnePaymentMethod {
   switch (method) {
@@ -41,20 +50,83 @@ function mapPaymentMethod(method: PaymentMethod | undefined): FnePaymentMethod {
   }
 }
 
-async function resolvePaymentMethod(invoice: Invoice): Promise<FnePaymentMethod> {
-  const { data } = await supabase.from('payments').select('method, amount').eq('invoice_id', invoice.id);
-  const active = (data ?? []) as { method: PaymentMethod; amount: number }[];
-  if (active.length === 0) return 'deferred';
-  if (active.length === 1) return mapPaymentMethod(active[0].method);
+function mapPaymentModeText(mode: string | null | undefined): FnePaymentMethod {
+  if (!mode) return 'cash';
+  const normalized = mode.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  if (/terme|credit|differe|echeance/.test(normalized)) return 'deferred';
+  if (/virement|banque|rib/.test(normalized)) return 'transfer';
+  if (/cheque/.test(normalized)) return 'check';
+  if (/carte|visa|mastercard|tpe/.test(normalized)) return 'card';
+  if (/mobile|wave|orange|mtn|moov|momo|om\b/.test(normalized)) return 'mobile-money';
+  return 'cash';
+}
+
+export function isInvoiceSettled(
+  invoice: Pick<Invoice, 'total' | 'amount_paid' | 'balance_due' | 'status'>,
+  payments?: { amount: number }[],
+): boolean {
+  const total = Math.max(0, Number(invoice.total) || 0);
+  const paymentsTotal = (payments ?? []).reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+  const effectivePaid = Math.max(Number(invoice.amount_paid) || 0, paymentsTotal);
+  const remainingFromTotals = Math.max(0, total - effectivePaid);
+  const balanceDue = invoice.balance_due != null
+    ? Math.max(0, Number(invoice.balance_due) || 0)
+    : remainingFromTotals;
+
+  if (balanceDue > 0.01 || remainingFromTotals > 0.01) return false;
+  if (total === 0) return invoice.status === 'payee';
+  return true;
+}
+
+export function computeFnePaymentMethod(
+  invoice: Pick<Invoice, 'total' | 'amount_paid' | 'balance_due' | 'status' | 'payment_mode'>,
+  payments: { method: PaymentMethod; amount: number }[],
+): FnePaymentMethod {
+  // Toute facture non soldée (impayée ou partiellement réglée) est certifiée en facture à terme (deferred)
+  if (!isInvoiceSettled(invoice, payments)) {
+    return 'deferred';
+  }
+  if (payments.length === 0) {
+    return mapPaymentModeText(invoice.payment_mode);
+  }
+  if (payments.length === 1) {
+    return mapPaymentMethod(payments[0].method);
+  }
   const totals = new Map<FnePaymentMethod, number>();
-  for (const p of active) {
+  for (const p of payments) {
     const m = mapPaymentMethod(p.method);
     totals.set(m, (totals.get(m) ?? 0) + Number(p.amount));
   }
   let best: FnePaymentMethod = 'cash';
   let bestAmt = -1;
-  for (const [m, amt] of totals) { if (amt > bestAmt) { best = m; bestAmt = amt; } }
+  for (const [m, amt] of totals) {
+    if (amt > bestAmt) {
+      best = m;
+      bestAmt = amt;
+    }
+  }
   return best;
+}
+
+async function resolvePaymentMethod(invoice: Invoice): Promise<FnePaymentMethod> {
+  const [{ data: payData }, { data: freshInv }] = await Promise.all([
+    supabase.from('payments').select('method, amount').eq('invoice_id', invoice.id),
+    supabase.from('invoices').select('total, amount_paid, balance_due, status, payment_mode').eq('id', invoice.id).maybeSingle(),
+  ]);
+  const active = (payData ?? []) as { method: PaymentMethod; amount: number }[];
+  const mergedInvoice = freshInv
+    ? {
+        total: Number((freshInv as Record<string, unknown>).total ?? invoice.total),
+        amount_paid: Number((freshInv as Record<string, unknown>).amount_paid ?? invoice.amount_paid),
+        balance_due: (freshInv as Record<string, unknown>).balance_due != null
+          ? Number((freshInv as Record<string, unknown>).balance_due)
+          : invoice.balance_due,
+        status: ((freshInv as Record<string, unknown>).status as Invoice['status']) ?? invoice.status,
+        payment_mode: ((freshInv as Record<string, unknown>).payment_mode as string | null) ?? invoice.payment_mode,
+      }
+    : invoice;
+
+  return computeFnePaymentMethod(mergedInvoice, active);
 }
 
 function inferTemplate(customer: Customer | undefined): 'B2B' | 'B2C' {
@@ -222,7 +294,9 @@ export function useFne() {
         updated_at: now,
       };
       if (invoiceType === 'sale') {
-        patch.status = 'envoyee';
+        if (invoice.status === 'brouillon') {
+          patch.status = 'envoyee';
+        }
         if (cert.dgiInvoiceId) {
           patch.fne_dgi_invoice_id = cert.dgiInvoiceId;
         }

@@ -4,7 +4,7 @@ import QRCode from 'qrcode';
 import type { Invoice, CompanySettings, Payment, PaymentMethod, SalesContract } from '../types';
 import { STATUS_LABELS, ALL_PAYMENT_METHODS, METHOD_LABELS } from '../types';
 import { StatusBadge } from './StatusBadge';
-import { useFne } from '../hooks/useFne';
+import { useFne, computeFnePaymentMethod, FNE_PAYMENT_METHOD_LABELS, isInvoiceSettled } from '../hooks/useFne';
 import { supabase } from '../lib/supabase';
 import type { Route } from '../App';
 import { exportElementToPdf } from '../lib/pdf';
@@ -240,6 +240,9 @@ export function InvoiceDetail({ invoiceId, settings, activeContract, fetchOne, o
 
   const c = invoice.customer;
   const cur = settings?.currency ?? 'FCFA';
+  const invoiceSettled = isInvoiceSettled(invoice, payments);
+  const fnePaymentMethod = computeFnePaymentMethod(invoice, payments);
+  const fnePaymentLabel = FNE_PAYMENT_METHOD_LABELS[fnePaymentMethod];
 
   async function handlePayment(e: React.FormEvent) {
     e.preventDefault();
@@ -422,6 +425,12 @@ export function InvoiceDetail({ invoiceId, settings, activeContract, fetchOne, o
                 {settings?.fne_establishment && <span>Étab. : <span className="font-semibold text-gray-700">{settings.fne_establishment}</span></span>}
                 {c?.ncc && <span>NCC client : <span className="font-semibold text-gray-700">{c.ncc}</span></span>}
                 {c?.type === 'entreprise' ? <span>Type : <span className="font-semibold text-gray-700">B2B</span></span> : <span>Type : <span className="font-semibold text-gray-700">B2C</span></span>}
+                <span>
+                  Mode FNE :{' '}
+                  <span className={`font-semibold ${!invoiceSettled ? 'text-amber-700' : 'text-emerald-700'}`}>
+                    {fnePaymentLabel}{!invoiceSettled ? ' (facture non soldée)' : ''}
+                  </span>
+                </span>
               </div>
             </div>
           </div>
@@ -794,6 +803,7 @@ export function InvoiceDetail({ invoiceId, settings, activeContract, fetchOne, o
                   {invoice.fne_ncc && <p>NCC vendeur : {invoice.fne_ncc}</p>}
                   {c?.ncc && <p>NCC client : {c.ncc}</p>}
                   <p>Type : {c?.type === 'entreprise' ? 'B2B' : 'B2C'}</p>
+                  <p>Règlement FNE : <b>{fnePaymentLabel}</b></p>
                   {invoice.fne_certified_at && <p>Certifiée le : {fmtDate(invoice.fne_certified_at)}</p>}
                   {invoice.fne_balance_sticker != null && <p>Sticker n° {invoice.fne_balance_sticker}</p>}
                 </div>
@@ -853,7 +863,7 @@ export function InvoiceDetail({ invoiceId, settings, activeContract, fetchOne, o
           </div>
 
           {/* ── Payment mode ── */}
-          <p className="inv-pay-mode">Mode de règlement : <b>{invoice.payment_mode ?? '—'}</b></p>
+          <p className="inv-pay-mode">Mode de règlement : <b>{invoice.payment_mode || fnePaymentLabel}</b></p>
 
           {/* ── FNE detail ── */}
           {invoice.fne_status === 'certified' && (
@@ -866,6 +876,7 @@ export function InvoiceDetail({ invoiceId, settings, activeContract, fetchOne, o
                 {settings?.fne_establishment && <p>Établissement : {settings.fne_establishment}</p>}
                 {c?.ncc && <p>NCC client : {c.ncc}</p>}
                 <p>Type facture : {c?.type === 'entreprise' ? 'B2B' : 'B2C'}</p>
+                <p>Mode de paiement FNE : {fnePaymentLabel}</p>
                 {settings?.fne_tax_regime && <p>Régime d'imposition : {settings.fne_tax_regime}</p>}
                 {settings?.fne_tax_center && <p>Centre des impôts : {settings.fne_tax_center}</p>}
                 {settings?.fne_bank_reference && <p>Réf. bancaire : {settings.fne_bank_reference}</p>}
