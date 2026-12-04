@@ -5,12 +5,13 @@ import {
   UserCog, LogOut, Store, ClipboardList, BookOpen, MapPin, UserCheck, Wallet,
   ArrowRightLeft, Tag,
   Gift, Truck, ClipboardCheck, Receipt, Building2, Presentation, Bell, PackageOpen,
-  CloudOff, Download, BarChart3, CreditCard, ShoppingBag,
+  CloudOff, BarChart3, CreditCard, ShoppingBag,
 } from 'lucide-react';
 import type { Route } from '../App';
 import type { UserProfile, SalesLocation } from '../types';
 import { ROLE_LABELS } from '../types';
 import { supabase } from '../lib/supabase';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface SidebarProps {
   route: Route;
@@ -61,54 +62,6 @@ function SidebarContent({ route, onNavigate, onClose, lowStockCount, profile, on
     : profile.email.slice(0, 2).toUpperCase();
   const [notifications, setNotifications] = useState<Array<{ id: string; title: string; body: string | null; read: boolean; created_at: string }>>([]);
   const [showNotifications, setShowNotifications] = useState(false);
-  const [installEvent, setInstallEvent] = useState<BeforeInstallPromptEvent | null>(null);
-  const [installing, setInstalling] = useState(false);
-  const [isStandalone, setIsStandalone] = useState(false);
-  const [showInstallHint, setShowInstallHint] = useState(false);
-
-  useEffect(() => {
-    const checkStandalone = () =>
-      window.matchMedia('(display-mode: standalone)').matches ||
-      (window.navigator as Navigator & { standalone?: boolean }).standalone === true;
-    setIsStandalone(checkStandalone());
-  }, []);
-
-  const isIOS = /iphone|ipad|ipod/i.test(window.navigator.userAgent) && !(window.navigator as Navigator & { standalone?: boolean }).standalone;
-
-  useEffect(() => {
-    if (isStandalone) return;
-    function onBeforeInstallPrompt(e: Event) {
-      e.preventDefault();
-      setInstallEvent(e as BeforeInstallPromptEvent);
-    }
-    window.addEventListener('beforeinstallprompt', onBeforeInstallPrompt);
-    return () => window.removeEventListener('beforeinstallprompt', onBeforeInstallPrompt);
-  }, [isStandalone]);
-
-  async function handleInstall() {
-    if (installEvent) {
-      setInstalling(true);
-      try {
-        await installEvent.prompt();
-        await installEvent.userChoice;
-      } finally {
-        setInstallEvent(null);
-        setInstalling(false);
-      }
-    } else {
-      setShowInstallHint(true);
-    }
-  }
-  useEffect(() => {
-    if (isIOS && !isStandalone) {
-      try {
-        const dismissed = localStorage.getItem('pwa-ios-hint-dismissed');
-        if (!dismissed) setShowInstallHint(true);
-      } catch {
-        setShowInstallHint(true);
-      }
-    }
-  }, [isIOS, isStandalone]);
 
   useEffect(() => {
     if (!canViewNotifications) return;
@@ -363,43 +316,7 @@ function SidebarContent({ route, onNavigate, onClose, lowStockCount, profile, on
 
       {/* Settings + user footer */}
       <div className="border-t border-slate-700/50 p-3 space-y-1">
-        {!isStandalone && (
-          <div className="relative">
-            <button
-              onClick={handleInstall}
-              disabled={installing}
-              className="flex w-full items-center gap-2.5 rounded-lg bg-blue-600/20 px-3 py-2 text-xs font-semibold text-blue-300 ring-1 ring-blue-500/30 transition hover:bg-blue-600/30 hover:text-blue-200 disabled:opacity-50 lg:gap-3 lg:py-2.5 lg:text-sm"
-            >
-              <Download className="h-4 w-4 lg:h-4.5 lg:w-4.5" />
-              {installing ? 'Installation…' : 'Installer l\'application'}
-            </button>
-            {showInstallHint && (!installEvent || isIOS) && (
-              <div className="absolute bottom-full left-0 right-0 mb-2 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
-                <div className="flex items-center justify-between border-b border-slate-100 px-3 py-2">
-                  <span className="text-xs font-bold text-slate-800">Installer l'application</span>
-                  <button onClick={() => setShowInstallHint(false)} className="text-slate-400 hover:text-slate-700"><X className="h-3.5 w-3.5" /></button>
-                </div>
-                <div className="px-3 py-2.5 space-y-1.5 text-[11px] leading-relaxed text-slate-600">
-                  {isIOS ? (
-                    <>
-                      <p className="font-semibold text-slate-700">Sur iPhone / iPad (Safari) :</p>
-                      <p>1. Appuyez sur le bouton Partager <span className="font-semibold">⎋</span> en bas de l'écran.</p>
-                      <p>2. Faites défiler et choisissez <span className="font-semibold">« Sur l'écran d'accueil »</span>.</p>
-                      <p>3. Appuyez sur <span className="font-semibold">« Ajouter »</span>.</p>
-                    </>
-                  ) : (
-                    <>
-                      <p className="font-semibold text-slate-700">Sur Chrome / Edge (ordinateur) :</p>
-                      <p>Cliquez sur l'icône d'installation <span className="font-semibold">⊕</span> dans la barre d'adresse, ou menu <span className="font-semibold">⋮</span> → « Installer l'application ».</p>
-                      <p className="font-semibold text-slate-700 pt-1">Sur mobile (Chrome / Safari) :</p>
-                      <p>Menu <span className="font-semibold">⋮</span> → « Ajouter à l'écran d'accueil », ou sur Safari : bouton Partager <span className="font-semibold">⎋</span> → « Sur l'écran d'accueil ».</p>
-                    </>
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
-        )}
+        <PWAInstallButton variant="sidebar" />
         <a
           href="/presentation.html"
           target="_blank"

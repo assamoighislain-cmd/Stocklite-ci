@@ -35,6 +35,8 @@ import { SalesSummaryPage } from './components/SalesSummaryPage';
 import { PaymentJournalPage } from './components/PaymentJournalPage';
 import { CustomerPortalView } from './components/CustomerPortalView';
 import { CustomerPortalAdminPage } from './components/CustomerPortalAdminPage';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { PWAInstallHost } from './components/PWAInstallHost';
 import { useAuth } from './hooks/useAuth';
 import { useInvoices } from './hooks/useInvoices';
 import { useCustomers } from './hooks/useCustomers';
@@ -109,13 +111,39 @@ function AppShell({
   tenantName: string | null;
   onRefreshProfile: () => Promise<void>;
 }) {
-  const [route, setRoute] = useState<Route>(
-    profile.role === 'super_admin' ? { page: 'tenants' } :
-    profile.role === 'caissier' ? { page: 'pos' } :
-    profile.role === 'gerant'   ? { page: 'pos' } :
-    profile.role === 'commercial' ? { page: 'orders' } :
-    { page: 'dashboard' }
-  );
+  const [route, setRoute] = useState<Route>(() => {
+    const defaultRoute: Route =
+      profile.role === 'super_admin' ? { page: 'tenants' } :
+      profile.role === 'caissier' ? { page: 'pos' } :
+      profile.role === 'gerant'   ? { page: 'pos' } :
+      profile.role === 'commercial' ? { page: 'orders' } :
+      { page: 'dashboard' };
+
+    if (typeof window !== 'undefined') {
+      const param = new URLSearchParams(window.location.search).get('page');
+      if (param) {
+        try {
+          window.history.replaceState({}, '', window.location.pathname);
+        } catch {
+          // ignore history errors
+        }
+        const role = profile.role;
+        if (param === 'pos' && (role === 'admin' || role === 'super_admin' || role === 'caissier' || role === 'gerant' || role === 'controleur')) {
+          return { page: 'pos' };
+        }
+        if (param === 'orders' && (role === 'admin' || role === 'super_admin' || role === 'caissier' || role === 'gerant' || role === 'commercial')) {
+          return { page: 'orders' };
+        }
+        if (param === 'invoices' && (role === 'admin' || role === 'super_admin' || role === 'caissier' || role === 'gerant' || role === 'commercial' || role === 'controleur')) {
+          return { page: 'invoices' };
+        }
+        if (param === 'stock' && (role === 'admin' || role === 'super_admin' || role === 'gerant' || role === 'commercial' || role === 'caissier')) {
+          return { page: 'stock' };
+        }
+      }
+    }
+    return defaultRoute;
+  });
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const isSuperAdmin = profile.role === 'super_admin';
@@ -189,7 +217,6 @@ function AppShell({
   );
 
   const isOnline = useOnlineStatus();
-  usePwaUpdate();
 
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
 
@@ -953,35 +980,38 @@ function AppShell({
       />
 
       <div className="flex flex-1 flex-col overflow-hidden">
-        <div className="flex h-14 items-center justify-between border-b border-slate-200 bg-white px-4 lg:hidden no-print">
-          <div className="flex items-center">
-            <button onClick={() => setMobileOpen(true)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900">
+        <div className="flex min-h-14 items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 pt-safe lg:hidden no-print">
+          <div className="flex items-center min-w-0">
+            <button onClick={() => setMobileOpen(true)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900 shrink-0">
               <Menu className="h-5 w-5" />
             </button>
-            <div className="ml-3 flex flex-col leading-tight">
+            <div className="ml-2.5 flex flex-col leading-tight min-w-0">
               <span className="text-sm font-extrabold text-slate-900">Stock<span className="text-blue-600">lite</span></span>
               {effectiveTenantName && (
-                <span className="text-[10px] font-semibold text-slate-400 truncate max-w-[140px]">{effectiveTenantName}</span>
+                <span className="text-[10px] font-semibold text-slate-400 truncate max-w-[130px]">{effectiveTenantName}</span>
               )}
               {!isAdmin && profile.location && (
-                <span className="text-[10px] font-semibold text-blue-600">{profile.location.name}</span>
+                <span className="text-[10px] font-semibold text-blue-600 truncate max-w-[130px]">{profile.location.name}</span>
               )}
             </div>
           </div>
-          {isSuperAdmin && tenantsList.length > 0 && (
-            <select
-              value={effectiveTenantId ?? ''}
-              onChange={e => {
-                setSelectedTenantId(e.target.value || null);
-                setActiveLocationId(null);
-              }}
-              className="max-w-[150px] rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-700"
-            >
-              {tenantsList.map(t => (
-                <option key={t.id} value={t.id}>{t.name}</option>
-              ))}
-            </select>
-          )}
+          <div className="flex items-center gap-2 shrink-0">
+            {isSuperAdmin && tenantsList.length > 0 && (
+              <select
+                value={effectiveTenantId ?? ''}
+                onChange={e => {
+                  setSelectedTenantId(e.target.value || null);
+                  setActiveLocationId(null);
+                }}
+                className="max-w-[130px] rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold text-slate-700"
+              >
+                {tenantsList.map(t => (
+                  <option key={t.id} value={t.id}>{t.name}</option>
+                ))}
+              </select>
+            )}
+            <PWAInstallButton variant="mobile-header" />
+          </div>
         </div>
 
         {isAdmin && (
@@ -993,6 +1023,7 @@ function AppShell({
               )}
             </div>
             <div className="flex items-center gap-2.5">
+              <PWAInstallButton variant="header" />
               {isSuperAdmin && tenantsList.length > 0 && (
                 <div className="flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1">
                   <Building2 className="h-3.5 w-3.5 text-slate-500" />
@@ -1124,6 +1155,7 @@ function AppShell({
 }
 
 export default function App() {
+  usePwaUpdate();
   const { session, profile, loading, signIn, signUp, signOut, refreshProfile } = useAuth();
   const [tenantInfo, setTenantInfo] = useState<{ name: string; license_expires_at: string | null } | null>(null);
 
@@ -1153,17 +1185,17 @@ export default function App() {
       });
   }, [profileId, profileRole, profileTenantId]);
 
+  let content: React.ReactNode;
+
   if (loading) {
-    return (
+    content = (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center">
         <div className="w-10 h-10 rounded-full border-2 border-blue-600 border-t-transparent animate-spin" />
       </div>
     );
-  }
-
-  if (!session) {
+  } else if (!session) {
     if (!isSupabaseConfigured) {
-      return (
+      content = (
         <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
           <div className="w-full max-w-lg rounded-2xl border border-amber-200 bg-white p-6 shadow-sm">
             <div className="flex items-center gap-3 mb-3">
@@ -1196,22 +1228,19 @@ export default function App() {
           </div>
         </div>
       );
+    } else {
+      content = <AuthPage onSignIn={signIn} onSignUp={signUp} />;
     }
-    return <AuthPage onSignIn={signIn} onSignUp={signUp} />;
-  }
-
-  if (!profile || profile.status === 'pending') {
-    return (
+  } else if (!profile || profile.status === 'pending') {
+    content = (
       <PendingApproval
         profile={profile ?? { id: '', email: session.user.email ?? '', full_name: '', role: 'caissier', status: 'pending', location_id: null, commercial_id: null, tenant_id: null, created_at: '' }}
         onRefresh={refreshProfile}
         onSignOut={async () => { await signOut(); }}
       />
     );
-  }
-
-  if (profile.status === 'suspended') {
-    return (
+  } else if (profile.status === 'suspended') {
+    content = (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
         <div className="text-center max-w-sm">
           <p className="text-red-600 font-bold mb-2">Compte suspendu</p>
@@ -1222,10 +1251,8 @@ export default function App() {
         </div>
       </div>
     );
-  }
-
-  if (profile.role === 'client') {
-    return (
+  } else if (profile.role === 'client') {
+    content = (
       <CustomerPortalView
         mode="client"
         customerId={profile.customer_id ?? null}
@@ -1235,7 +1262,14 @@ export default function App() {
         onSignOut={async () => { await signOut(); }}
       />
     );
+  } else {
+    content = <AppShell profile={profile} signOut={signOut} tenantName={tenantInfo?.name ?? null} onRefreshProfile={refreshProfile} />;
   }
 
-  return <AppShell profile={profile} signOut={signOut} tenantName={tenantInfo?.name ?? null} onRefreshProfile={refreshProfile} />;
+  return (
+    <>
+      {content}
+      <PWAInstallHost />
+    </>
+  );
 }

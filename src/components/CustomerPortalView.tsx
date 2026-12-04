@@ -23,6 +23,7 @@ import {
   type PortalStatementRow,
 } from '../lib/customerPortalDocs';
 import { extractPortalUidFromNotes } from '../lib/customerPortalAccess';
+import { PWAInstallButton } from './PWAInstallButton';
 
 export type PortalTab = 'overview' | 'catalog' | 'orders' | 'billing' | 'profile';
 
@@ -671,7 +672,7 @@ export function CustomerPortalView({
       )}
 
       {/* Top Navigation Bar (3-zone Top Bar Contract) */}
-      <header className={`${mode === 'client' ? 'sticky top-0 z-30 border-b border-slate-200 bg-white' : 'rounded-xl border border-slate-200 bg-white'}`}>
+      <header className={`${mode === 'client' ? 'sticky top-0 z-30 border-b border-slate-200 bg-white pt-safe' : 'rounded-xl border border-slate-200 bg-white'}`}>
         <div className="mx-auto max-w-6xl px-4 lg:px-6">
           <div className="flex h-16 items-center justify-between gap-4">
             {/* Zone 1: Supplier Brand */}
@@ -726,6 +727,7 @@ export function CustomerPortalView({
 
             {/* Zone 3: Cart & Session Actions */}
             <div className="flex items-center gap-2 shrink-0">
+              {mode === 'client' && <PWAInstallButton variant="portal" />}
               <button
                 onClick={() => {
                   setActiveTab('catalog');

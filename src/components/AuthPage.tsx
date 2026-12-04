@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Store, Eye, EyeOff, ShoppingBag, Building2 } from 'lucide-react';
 import type { UserRole } from '../types';
 import { translateError } from '../lib/translateError';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface Props {
   onSignIn: (email: string, password: string) => Promise<void>;
@@ -304,7 +305,11 @@ export default function AuthPage({ onSignIn, onSignUp }: Props) {
           </div>
         </div>
 
-        <p className="text-center text-xs text-slate-400 mt-6">
+        <div className="mt-4">
+          <PWAInstallButton variant="auth" />
+        </div>
+
+        <p className="text-center text-xs text-slate-400 mt-5">
           Droits réservés — AGASOFT · Contact : 225 0102202062
         </p>
       </div>
