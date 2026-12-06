@@ -173,6 +173,56 @@ function normalizeName(value: string): string {
     .trim();
 }
 
+const GENERIC_PRINTER_TOKENS = new Set([
+  'imprimante',
+  'printer',
+  'poste',
+  'ticket',
+  'bon',
+  'recu',
+  '80mm',
+  '58mm',
+  'pos',
+  'thermal',
+  'thermique',
+  'copy',
+  'copie',
+  'de',
+  'du',
+  'la',
+  'le',
+  'les',
+  'des',
+  'pour',
+  'et',
+]);
+
+function extractDistinctiveTokens(value: string): string[] {
+  return normalizeName(value)
+    .split(' ')
+    .filter(tok => tok.length >= 2 && !GENERIC_PRINTER_TOKENS.has(tok));
+}
+
+function findMappedPrinter(
+  printerMap: Record<string, string>,
+  stationKey: string,
+  stationLabel: string,
+): string | null {
+  const direct = printerMap[stationKey] || printerMap[stationLabel];
+  if (direct && direct.trim()) return direct.trim();
+
+  const keyNorm = normalizeName(stationKey);
+  const labelNorm = normalizeName(stationLabel);
+  for (const [k, v] of Object.entries(printerMap)) {
+    if (!v || !v.trim()) continue;
+    const kNorm = normalizeName(k);
+    if ((keyNorm && kNorm === keyNorm) || (labelNorm && kNorm === labelNorm)) {
+      return v.trim();
+    }
+  }
+  return null;
+}
+
 /**
  * Resolves the exact OS printer name to target for a given StockLite station
  * (e.g. "Bar", "Cuisine", "Pâtisserie", or "__default").
@@ -194,9 +244,15 @@ export function resolveTargetOsPrinter(
     return osDefaultPrinter ?? osPrinters[0] ?? null;
   }
 
-  const mapped = config.printerMap[stationKey] || config.printerMap[stationLabel];
-  if (mapped && (osPrinters.length === 0 || osPrinters.includes(mapped))) {
-    return mapped;
+  const mapped = findMappedPrinter(config.printerMap, stationKey, stationLabel);
+  if (mapped) {
+    if (osPrinters.length === 0 || osPrinters.includes(mapped)) {
+      return mapped;
+    }
+    // Case-insensitive fallback if OS printer name casing changed slightly
+    const mappedNorm = normalizeName(mapped);
+    const matchingOs = osPrinters.find(p => normalizeName(p) === mappedNorm);
+    if (matchingOs) return matchingOs;
   }
 
   if (osPrinters.length === 0) return null;
@@ -214,6 +270,30 @@ export function resolveTargetOsPrinter(
     return pNorm.includes(targetNorm) || targetNorm.includes(pNorm);
   });
   if (containsTarget) return containsTarget;
+
+  // 4. Distinctive word-token overlap (e.g. "Imprimante Cuisine" <-> "XP-80 Cuisine")
+  const stationTokens = extractDistinctiveTokens(stationLabel);
+  if (stationTokens.length > 0) {
+    let bestPrinter: string | null = null;
+    let bestScore = 0;
+    for (const printer of osPrinters) {
+      const printerNorm = normalizeName(printer);
+      const printerTokens = extractDistinctiveTokens(printer);
+      let score = 0;
+      for (const st of stationTokens) {
+        if (printerTokens.includes(st)) {
+          score += 2;
+        } else if (st.length >= 3 && printerNorm.includes(st)) {
+          score += 1;
+        }
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestPrinter = printer;
+      }
+    }
+    if (bestPrinter) return bestPrinter;
+  }
 
   return null;
 }

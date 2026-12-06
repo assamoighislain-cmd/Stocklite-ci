@@ -430,10 +430,14 @@ export async function dispatchKitchenTicketToPrinter(
     }
 
     // 2. QZ Tray direct silent routing to the respective OS printer (80mm)
-    const qzReady = ctx.qzAvailable ?? (await connectQzTray());
+    const qzReady = ctx.qzAvailable === true ? true : await connectQzTray(3000);
     if (qzReady) {
-      const osPrinters = ctx.osPrinters ?? (await listOsPrinters());
-      const osDefault = ctx.osDefaultPrinter !== undefined ? ctx.osDefaultPrinter : await getOsDefaultPrinter();
+      const osPrinters =
+        ctx.osPrinters && ctx.osPrinters.length > 0 ? ctx.osPrinters : await listOsPrinters();
+      const osDefault =
+        ctx.osDefaultPrinter !== undefined && ctx.osDefaultPrinter !== null
+          ? ctx.osDefaultPrinter
+          : await getOsDefaultPrinter();
       const targetOsPrinter = resolveTargetOsPrinter(
         station.key,
         station.printerName,
@@ -454,6 +458,11 @@ export async function dispatchKitchenTicketToPrinter(
           targetPrinter: targetOsPrinter,
           channel: 'qz',
         };
+      }
+      if (osPrinters.length > 0) {
+        throw new Error(
+          `Aucune imprimante Windows associée au poste « ${station.printerName} ». Sélectionnez l’imprimante correspondante sur la carte du poste.`,
+        );
       }
     }
   }
@@ -511,12 +520,18 @@ export async function dispatchAllKitchenTickets(
   const qzAvailable =
     callbacks.ctx?.forceBrowser || useBridge
       ? false
-      : (callbacks.ctx?.qzAvailable ?? (await connectQzTray()));
+      : callbacks.ctx?.qzAvailable === true
+        ? true
+        : await connectQzTray(3000);
   const osPrinters = qzAvailable
-    ? (callbacks.ctx?.osPrinters ?? (await listOsPrinters()))
+    ? callbacks.ctx?.osPrinters && callbacks.ctx.osPrinters.length > 0
+      ? callbacks.ctx.osPrinters
+      : await listOsPrinters()
     : [];
   const osDefaultPrinter = qzAvailable
-    ? (callbacks.ctx?.osDefaultPrinter !== undefined ? callbacks.ctx.osDefaultPrinter : await getOsDefaultPrinter())
+    ? callbacks.ctx?.osDefaultPrinter !== undefined && callbacks.ctx.osDefaultPrinter !== null
+      ? callbacks.ctx.osDefaultPrinter
+      : await getOsDefaultPrinter()
     : null;
 
   const sharedCtx: DispatchContext = {

@@ -103,7 +103,7 @@ export function KitchenDispatchModal({
   const [testingPrinter, setTestingPrinter] = useState<string | null>(null);
   const [testNotice, setTestNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
-  const probePrinters = useCallback(async (timeoutMs = 1500) => {
+  const probePrinters = useCallback(async (timeoutMs = 3500) => {
     setProbingQz(true);
     try {
       const ok = await connectQzTray(timeoutMs);
@@ -115,17 +115,18 @@ export function KitchenDispatchModal({
         ]);
         setOsPrinters(printers);
         setOsDefaultPrinter(defPrinter);
-      } else {
-        setOsPrinters([]);
-        setOsDefaultPrinter(null);
+        return { ok: true, printers, defPrinter };
       }
+      setOsPrinters([]);
+      setOsDefaultPrinter(null);
+      return { ok: false, printers: [] as string[], defPrinter: null as string | null };
     } finally {
       setProbingQz(false);
     }
   }, []);
 
   useEffect(() => {
-    void probePrinters(1200);
+    void probePrinters(3500);
   }, [probePrinters]);
 
   const allItems = order.items ?? [];
@@ -192,6 +193,16 @@ export function KitchenDispatchModal({
       return next;
     });
     try {
+      let liveQz = qzConnected;
+      let livePrinters = osPrinters;
+      let liveDefault = osDefaultPrinter;
+      if (!forceBrowser && !directConfig.bridgeUrl && (!liveQz || livePrinters.length === 0)) {
+        const probed = await probePrinters(3000);
+        liveQz = probed.ok;
+        livePrinters = probed.printers;
+        liveDefault = probed.defPrinter;
+      }
+
       const outcome = await dispatchKitchenTicketToPrinter(
         order,
         settings,
@@ -199,9 +210,9 @@ export function KitchenDispatchModal({
         isComplement,
         {
           config: directConfig,
-          qzAvailable: qzConnected,
-          osPrinters,
-          osDefaultPrinter,
+          qzAvailable: liveQz ? true : undefined,
+          osPrinters: livePrinters.length > 0 ? livePrinters : undefined,
+          osDefaultPrinter: liveDefault,
           forceBrowser,
         },
       );
@@ -249,12 +260,22 @@ export function KitchenDispatchModal({
     setStationErrors({});
     let hadError = false;
     try {
+      let liveQz = qzConnected;
+      let livePrinters = osPrinters;
+      let liveDefault = osDefaultPrinter;
+      if (!directConfig.bridgeUrl && (!liveQz || livePrinters.length === 0)) {
+        const probed = await probePrinters(3000);
+        liveQz = probed.ok;
+        livePrinters = probed.printers;
+        liveDefault = probed.defPrinter;
+      }
+
       await dispatchAllKitchenTickets(order, settings, batch, isComplement, {
         ctx: {
           config: directConfig,
-          qzAvailable: qzConnected,
-          osPrinters,
-          osDefaultPrinter,
+          qzAvailable: liveQz ? true : undefined,
+          osPrinters: livePrinters.length > 0 ? livePrinters : undefined,
+          osDefaultPrinter: liveDefault,
         },
         onStationStart: (station, index, total) => {
           setActiveProgress({ stationName: station.printerName, index: index + 1, total });
@@ -694,6 +715,52 @@ export function KitchenDispatchModal({
                         </button>
                       )}
                     </div>
+
+                    {/* Inline direct OS printer selector per station when QZ Tray is connected */}
+                    {qzConnected && osPrinters.length > 0 && !isSent && (
+                      <div
+                        className={`mt-2.5 flex flex-wrap items-center gap-2 rounded-lg border px-2.5 py-2 text-xs ${
+                          resolvedTarget
+                            ? 'border-emerald-200 bg-emerald-50/60'
+                            : 'border-amber-300 bg-amber-50'
+                        }`}
+                      >
+                        <span
+                          className={`shrink-0 text-[11px] font-semibold ${
+                            resolvedTarget ? 'text-emerald-800' : 'text-amber-900'
+                          }`}
+                        >
+                          Imprimante Windows :
+                        </span>
+                        <select
+                          value={directConfig.printerMap[group.printerName] || resolvedTarget || ''}
+                          onChange={e => {
+                            const val = e.target.value;
+                            updateDirectConfig(c => ({
+                              ...c,
+                              printerMap: {
+                                ...c.printerMap,
+                                [group.printerName]: val,
+                              },
+                            }));
+                            setStationErrors(prev => {
+                              if (!prev[group.printerName]) return prev;
+                              const next = { ...prev };
+                              delete next[group.printerName];
+                              return next;
+                            });
+                          }}
+                          className="flex-1 min-w-[160px] rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-800 outline-none focus:border-blue-500"
+                        >
+                          <option value="">— Sélectionner l’imprimante de ce poste —</option>
+                          {osPrinters.map(p => (
+                            <option key={p} value={p}>
+                              {p}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
 
                     {stationErr && (
                       <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
