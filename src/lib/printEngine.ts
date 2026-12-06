@@ -451,6 +451,7 @@ export function printInIframeAsync(html: string): Promise<void> {
 }
 ${pageRule}
 @media print {
+  ${pageRule}
 ${scopedDocCss}
   html, body {
     background: #ffffff !important;
@@ -458,6 +459,7 @@ ${scopedDocCss}
     margin: 0 !important;
     padding: 0 !important;
     width: ${isReceipt ? '80mm' : 'auto'} !important;
+    max-width: ${isReceipt ? '80mm' : 'none'} !important;
     height: auto !important;
     min-height: 0 !important;
     overflow: visible !important;
@@ -478,6 +480,14 @@ ${scopedDocCss}
     padding: ${isReceipt ? '2mm 3mm 5mm' : '0'} !important;
     background: #ffffff !important;
     box-sizing: border-box !important;
+  }
+  #${DIRECT_PRINT_ROOT_ID} .doc-page.receipt {
+    width: 100% !important;
+    max-width: 80mm !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
   }
   #${DIRECT_PRINT_ROOT_ID} * {
     visibility: visible !important;

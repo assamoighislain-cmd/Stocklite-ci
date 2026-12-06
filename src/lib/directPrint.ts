@@ -568,3 +568,212 @@ export async function printTestTicket80mm(osPrinterName: string, config: DirectP
     jobName: `Test 80mm — ${osPrinterName}`,
   });
 }
+
+export interface EscPosCashReceiptPayload {
+  companyName: string;
+  companyAddress?: string | null;
+  companyPhone?: string | null;
+  companyEmail?: string | null;
+  saleNumber: string;
+  orderNumber?: string | null;
+  dateStr: string;
+  customerName?: string | null;
+  statusBanner?: string | null;
+  currency: string;
+  items: {
+    description: string;
+    quantity: string;
+    unitPrice: string;
+    total: string;
+  }[];
+  subtotal: string;
+  discount?: string | null;
+  taxLabel?: string | null;
+  taxAmount?: string | null;
+  totalTtc: string;
+  payments: { label: string; amount: string }[];
+  totalPaid?: string | null;
+  remaining?: string | null;
+  change?: string | null;
+  footer?: string | null;
+}
+
+/**
+ * Generates raw 80mm ESC/POS binary commands (48 columns, CP858 French accents,
+ * auto-cut) for a POS / Order Cash Receipt.
+ */
+export function buildEscPos80mmCashReceiptBase64(payload: EscPosCashReceiptPayload): string {
+  const COLS = 48;
+  const out: number[] = [];
+  const pushCmd = (...cmds: number[]) => out.push(...cmds);
+  const pushText = (txt: string) => out.push(...encodeCp858(txt));
+  const pushLine = (txt = '') => {
+    pushText(txt);
+    out.push(0x0a);
+  };
+  const pushRow = (left: string, right: string) => {
+    const cleanLeft = sanitizeForThermal(left);
+    const cleanRight = sanitizeForThermal(right);
+    const maxLeft = Math.max(8, COLS - cleanRight.length - 1);
+    const leftLines = wrapLine(cleanLeft, maxLeft);
+    for (let i = 0; i < leftLines.length - 1; i++) {
+      pushLine(leftLines[i]);
+    }
+    const lastLeft = leftLines[leftLines.length - 1] ?? '';
+    const gap = Math.max(1, COLS - lastLeft.length - cleanRight.length);
+    pushLine(`${lastLeft}${' '.repeat(gap)}${cleanRight}`);
+  };
+
+  // Init + CP858
+  pushCmd(0x1b, 0x40);
+  pushCmd(0x1b, 0x74, 0x13);
+
+  // Header (centered)
+  pushCmd(0x1b, 0x61, 0x01);
+  pushCmd(0x1b, 0x45, 0x01);
+  pushCmd(0x1d, 0x21, 0x01);
+  pushLine(payload.companyName.toUpperCase());
+  pushCmd(0x1d, 0x21, 0x00);
+  pushCmd(0x1b, 0x45, 0x00);
+
+  if (payload.companyAddress) pushLine(payload.companyAddress);
+  if (payload.companyPhone) pushLine(`Tel : ${payload.companyPhone}`);
+  if (payload.companyEmail) pushLine(payload.companyEmail);
+
+  pushCmd(0x1b, 0x61, 0x00);
+  pushLine('='.repeat(COLS));
+
+  // Title & meta (centered)
+  pushCmd(0x1b, 0x61, 0x01);
+  pushCmd(0x1b, 0x45, 0x01);
+  pushLine('RECU DE CAISSE');
+  pushCmd(0x1b, 0x45, 0x00);
+  pushLine(payload.saleNumber);
+  if (payload.orderNumber) pushLine(`Commande : ${payload.orderNumber}`);
+  pushLine(payload.dateStr);
+  if (payload.customerName) {
+    pushCmd(0x1b, 0x45, 0x01);
+    pushLine(`Client : ${payload.customerName}`);
+    pushCmd(0x1b, 0x45, 0x00);
+  }
+  if (payload.statusBanner) {
+    pushCmd(0x1b, 0x45, 0x01);
+    pushLine(`[ ${payload.statusBanner} ]`);
+    pushCmd(0x1b, 0x45, 0x00);
+  }
+
+  // Items
+  pushCmd(0x1b, 0x61, 0x00);
+  pushLine('-'.repeat(COLS));
+  pushCmd(0x1b, 0x45, 0x01);
+  pushRow('ARTICLE', 'QTE x PU / TOTAL');
+  pushCmd(0x1b, 0x45, 0x00);
+  pushLine('-'.repeat(COLS));
+
+  for (const item of payload.items) {
+    for (const ln of wrapLine(item.description, COLS)) {
+      pushLine(ln);
+    }
+    pushRow(`  ${item.quantity} x ${item.unitPrice}`, `${item.total} ${payload.currency}`);
+  }
+
+  pushLine('-'.repeat(COLS));
+
+  // Totals
+  pushRow('Sous-total HT', `${payload.subtotal} ${payload.currency}`);
+  if (payload.discount) {
+    pushRow('Remise', `- ${payload.discount} ${payload.currency}`);
+  }
+  if (payload.taxLabel && payload.taxAmount) {
+    pushRow(payload.taxLabel, `${payload.taxAmount} ${payload.currency}`);
+  }
+  pushCmd(0x1b, 0x45, 0x01);
+  pushCmd(0x1d, 0x21, 0x01);
+  pushRow('TOTAL TTC', `${payload.totalTtc} ${payload.currency}`);
+  pushCmd(0x1d, 0x21, 0x00);
+  pushCmd(0x1b, 0x45, 0x00);
+
+  pushLine('-'.repeat(COLS));
+
+  // Payments
+  if (payload.payments.length > 0) {
+    pushCmd(0x1b, 0x45, 0x01);
+    pushLine('REGLEMENT');
+    pushCmd(0x1b, 0x45, 0x00);
+    for (const p of payload.payments) {
+      pushRow(p.label, `${p.amount} ${payload.currency}`);
+    }
+  }
+  if (payload.totalPaid) {
+    pushRow('Montant verse', `${payload.totalPaid} ${payload.currency}`);
+  }
+  if (payload.remaining) {
+    pushCmd(0x1b, 0x45, 0x01);
+    pushRow('Reste a payer', `${payload.remaining} ${payload.currency}`);
+    pushCmd(0x1b, 0x45, 0x00);
+  }
+  if (payload.change) {
+    pushCmd(0x1b, 0x45, 0x01);
+    pushRow('Monnaie rendue', `${payload.change} ${payload.currency}`);
+    pushCmd(0x1b, 0x45, 0x00);
+  }
+
+  pushLine('='.repeat(COLS));
+  pushCmd(0x1b, 0x61, 0x01);
+  pushLine(payload.footer || 'Merci pour votre visite !');
+  pushLine('-- Conservez ce recu de caisse --');
+
+  // Feed 4 lines & partial cut
+  pushCmd(0x1b, 0x64, 0x04);
+  pushCmd(0x1d, 0x56, 0x42, 0x00);
+
+  return bytesToBase64(out);
+}
+
+/**
+ * Attempts to print an 80mm cash receipt directly via the configured local HTTP
+ * bridge or QZ Tray (targeting the default/caisse OS printer). Returns `true`
+ * if sent directly, or `false` if no direct bridge is active (caller falls back
+ * to 80mm browser printing).
+ */
+export async function tryPrintCashReceiptDirect80mm(options: {
+  escposBase64: string;
+  html: string;
+  jobName: string;
+}): Promise<boolean> {
+  const config = getDirectPrintConfig();
+
+  if (config.bridgeUrl) {
+    const target = config.defaultPrinter || 'CAISSE';
+    await printViaLocalBridge(config.bridgeUrl, target, {
+      format: config.format,
+      escposBase64: options.escposBase64,
+      html: options.html,
+      jobName: options.jobName,
+    });
+    return true;
+  }
+
+  const qzReady = isQzConnected() || (await connectQzTray(800));
+  if (!qzReady) return false;
+
+  const [osPrinters, osDefault] = await Promise.all([
+    listOsPrinters(),
+    getOsDefaultPrinter(),
+  ]);
+  const target =
+    resolveTargetOsPrinter('__default', 'CAISSE', osPrinters, config, osDefault) ??
+    osDefault ??
+    osPrinters[0] ??
+    null;
+
+  if (!target) return false;
+
+  await printViaQzTray(target, {
+    format: config.format,
+    escposBase64: options.escposBase64,
+    html: options.html,
+    jobName: options.jobName,
+  });
+  return true;
+}

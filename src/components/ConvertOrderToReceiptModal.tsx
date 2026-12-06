@@ -28,6 +28,10 @@ import type { CaisseWithUser } from '../hooks/useCaisses';
 import { getPosSalePaymentStatus, type TenderInput } from '../hooks/usePosSales';
 import { printInIframe, wrapDocument } from '../lib/printEngine';
 import { exportHtmlToPdf } from '../lib/pdf';
+import {
+  buildEscPos80mmCashReceiptBase64,
+  tryPrintCashReceiptDirect80mm,
+} from '../lib/directPrint';
 
 const RECEIPT_METHODS = ALL_PAYMENT_METHODS.filter(m => m.value !== 'avoir');
 const NEEDS_REF = new Set<PaymentMethod>([
@@ -82,6 +86,10 @@ function getQuickBills(targetAmount: number): number[] {
 }
 
 const CASH_RECEIPT_CSS = `
+  @page {
+    size: 80mm auto;
+    margin: 0;
+  }
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body {
     font-family: 'Courier New', Courier, monospace;
@@ -89,6 +97,14 @@ const CASH_RECEIPT_CSS = `
     color: #000000;
     background: #ffffff !important;
     line-height: 1.35;
+    width: 80mm;
+    max-width: 80mm;
+  }
+  .doc-page.receipt {
+    width: 100% !important;
+    max-width: 80mm !important;
+    padding: 0 !important;
+    margin: 0 !important;
   }
   .header { text-align: center; padding-bottom: 4px; background: #ffffff; }
   .company-name { font-size: 16px; font-weight: 900; letter-spacing: 0.8px; text-transform: uppercase; color: #000000; }
@@ -281,9 +297,91 @@ export function buildOrderCashReceiptHtml(
   return wrapDocument(body, {
     format: 'receipt',
     printOnly: true,
-    title: `Reçu de caisse ${sale.sale_number}`,
+    title: `Reçu 80mm ${sale.sale_number}`,
     extraStyle: CASH_RECEIPT_CSS,
   });
+}
+
+/**
+ * Prints a cash receipt strictly in 80mm thermal format:
+ * uses direct 80mm ESC/POS (or 80mm HTML) via QZ Tray / local bridge when active,
+ * and falls back seamlessly to strict 80mm browser printing.
+ */
+export async function printOrderCashReceipt80mm(
+  sale: PosSale,
+  settings: CompanySettings | null,
+  products: Product[],
+  orderNumber?: string,
+): Promise<void> {
+  const html = buildOrderCashReceiptHtml(sale, settings, products, orderNumber);
+  const currency = settings?.currency ?? 'FCFA';
+  const dateStr = new Date(sale.created_at).toLocaleString('fr-FR', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  const { status, totalPaid, remaining, change } = getPosSalePaymentStatus(sale);
+
+  const escposBase64 = buildEscPos80mmCashReceiptBase64({
+    companyName: settings?.name ?? 'MON ENTREPRISE',
+    companyAddress: settings?.address
+      ? `${settings.address}${settings.city ? ', ' + settings.city : ''}`
+      : settings?.city ?? null,
+    companyPhone: settings?.phone ?? null,
+    companyEmail: settings?.email ?? null,
+    saleNumber: sale.sale_number,
+    orderNumber: orderNumber ?? null,
+    dateStr,
+    customerName: sale.customer?.name ?? null,
+    statusBanner:
+      status === 'non_regle'
+        ? 'NON REGLE - A PAYER'
+        : status === 'partiel'
+          ? 'REGLEMENT PARTIEL'
+          : null,
+    currency,
+    items: (sale.items ?? []).map(i => {
+      const prod = i.product_id ? products.find(p => p.id === i.product_id) : undefined;
+      const prefix = prod?.reference ? `[${prod.reference}] ` : '';
+      return {
+        description: `${prefix}${i.description}`,
+        quantity: fmtNum(i.quantity),
+        unitPrice: fmtNum(i.unit_price),
+        total: fmtNum(i.total),
+      };
+    }),
+    subtotal: fmtNum(sale.subtotal),
+    discount: Number(sale.discount_amount) > 0 ? fmtNum(sale.discount_amount) : null,
+    taxLabel: Number(sale.tax_rate) > 0 ? `TVA (${sale.tax_rate}%)` : null,
+    taxAmount: Number(sale.tax_rate) > 0 ? fmtNum(sale.tax_amount) : null,
+    totalTtc: fmtNum(sale.total),
+    payments: (sale.payments ?? []).map(p => {
+      const label = ALL_PAYMENT_METHODS.find(m => m.value === p.method)?.label ?? p.method;
+      return {
+        label: p.reference ? `${label} (${p.reference})` : label,
+        amount: fmtNum(p.amount),
+      };
+    }),
+    totalPaid: status === 'non_regle' ? null : fmtNum(totalPaid),
+    remaining: remaining > 0 ? fmtNum(remaining) : null,
+    change: remaining <= 0 && change > 0 ? fmtNum(change) : null,
+    footer: settings?.invoice_footer || 'Merci pour votre visite !',
+  });
+
+  try {
+    const sentDirect = await tryPrintCashReceiptDirect80mm({
+      escposBase64,
+      html,
+      jobName: `Reçu 80mm ${sale.sale_number}`,
+    });
+    if (sentDirect) return;
+  } catch {
+    // Fall back seamlessly to 80mm browser print if direct bridge fails
+  }
+
+  printInIframe(html);
 }
 
 /* ── Quick modal to open a caisse directly from Commandes ───────────────── */
@@ -570,10 +668,9 @@ function ReceiptManageBody({
     setSettleRows(prev => prev.filter(r => r.id !== id));
   }
 
-  function printReceipt(targetSale: PosSale) {
+  async function printReceipt(targetSale: PosSale) {
     setError(null);
-    const html = buildOrderCashReceiptHtml(targetSale, settings, products, orderNumber);
-    printInIframe(html);
+    await printOrderCashReceipt80mm(targetSale, settings, products, orderNumber);
   }
 
   async function downloadReceiptPdf(targetSale: PosSale) {
@@ -1107,12 +1204,12 @@ function ReceiptManageBody({
               if (isSingleSettledPayment && onUpdatePaymentMethod) {
                 void persistQuickPayment(quickMethod, quickRef, effectiveQuickPaid);
               }
-              printReceipt(previewSale);
+              void printReceipt(previewSale);
             }}
             className="flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-500 active:scale-95 transition"
           >
             <Printer className="h-4 w-4" />
-            Imprimer le reçu
+            Imprimer le reçu (80mm)
           </button>
           <button
             type="button"
@@ -1313,8 +1410,7 @@ export function ConvertOrderToReceiptModal({
       }
       setCreatedSale(sale);
       if (autoPrint) {
-        const html = buildOrderCashReceiptHtml(sale, settings, products, order.order_number);
-        printInIframe(html);
+        await printOrderCashReceipt80mm(sale, settings, products, order.order_number);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erreur lors de la conversion en reçu de caisse.');

@@ -35,6 +35,7 @@ import {
   ConvertOrderToReceiptModal,
   OpenCaisseQuickModal,
   buildOrderCashReceiptHtml,
+  printOrderCashReceipt80mm,
 } from './ConvertOrderToReceiptModal';
 
 interface OrderDetailProps {
@@ -358,13 +359,12 @@ export function OrderDetail({
 
   function printLinkedReceipt(sale: PosSale) {
     if (!order) return;
-    const html = buildOrderCashReceiptHtml(
+    void printOrderCashReceipt80mm(
       { ...sale, customer: sale.customer ?? order.customer },
       settings,
       products,
       order.order_number,
     );
-    printInIframe(html);
   }
 
   async function handleMarkPrinted(itemIds: string[]) {
@@ -585,7 +585,7 @@ export function OrderDetail({
                 }`}
               >
                 <Printer className="h-3.5 w-3.5" />
-                Imprimer le reçu
+                Imprimer le reçu (80mm)
               </button>
               <button
                 type="button"
