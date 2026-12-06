@@ -792,3 +792,129 @@ export async function tryPrintCashReceiptDirect80mm(options: {
   });
   return true;
 }
+
+export interface EscPosOrderSlipPayload {
+  companyName: string;
+  companyAddress?: string | null;
+  companyPhone?: string | null;
+  orderNumber: string;
+  dateStr: string;
+  statusLabel: string;
+  customerName?: string | null;
+  commercialName?: string | null;
+  contactLine?: string | null;
+  currency: string;
+  items: {
+    quantity: string;
+    description: string;
+    unitPrice: string;
+    total: string;
+  }[];
+  subtotal: string;
+  taxLabel?: string | null;
+  taxAmount?: string | null;
+  totalTtc: string;
+  notes?: string | null;
+  footer?: string | null;
+}
+
+/**
+ * Generates raw 80mm ESC/POS binary commands (48 columns, CP858 French accents,
+ * auto-cut) for a Bon de commande (customer/counter 80mm order slip).
+ */
+export function buildEscPos80mmOrderSlipBase64(payload: EscPosOrderSlipPayload): string {
+  const COLS = 48;
+  const out: number[] = [];
+  const pushCmd = (...cmds: number[]) => out.push(...cmds);
+  const pushText = (txt: string) => out.push(...encodeCp858(txt));
+  const pushLine = (txt = '') => {
+    pushText(txt);
+    out.push(0x0a);
+  };
+  const pushRow = (left: string, right: string) => {
+    const cleanLeft = sanitizeForThermal(left);
+    const cleanRight = sanitizeForThermal(right);
+    const maxLeft = Math.max(8, COLS - cleanRight.length - 1);
+    const leftLines = wrapLine(cleanLeft, maxLeft);
+    for (let i = 0; i < leftLines.length - 1; i++) {
+      pushLine(leftLines[i]);
+    }
+    const lastLeft = leftLines[leftLines.length - 1] ?? '';
+    const gap = Math.max(1, COLS - lastLeft.length - cleanRight.length);
+    pushLine(`${lastLeft}${' '.repeat(gap)}${cleanRight}`);
+  };
+
+  // Init + CP858
+  pushCmd(0x1b, 0x40);
+  pushCmd(0x1b, 0x74, 0x13);
+
+  // Header (centered)
+  pushCmd(0x1b, 0x61, 0x01);
+  pushCmd(0x1b, 0x45, 0x01);
+  pushCmd(0x1d, 0x21, 0x01);
+  pushLine(payload.companyName.toUpperCase());
+  pushCmd(0x1d, 0x21, 0x00);
+  pushCmd(0x1b, 0x45, 0x00);
+
+  if (payload.companyAddress) pushLine(payload.companyAddress);
+  if (payload.companyPhone) pushLine(`Tel : ${payload.companyPhone}`);
+
+  pushLine('='.repeat(COLS));
+  pushCmd(0x1b, 0x45, 0x01);
+  pushLine('BON DE COMMANDE');
+  pushCmd(0x1b, 0x45, 0x00);
+  pushLine(`${payload.orderNumber}  -  ${payload.dateStr}`);
+  pushLine(`Statut : ${payload.statusLabel.toUpperCase()}`);
+  if (payload.customerName) {
+    pushCmd(0x1b, 0x45, 0x01);
+    pushLine(`Client : ${payload.customerName}`);
+    pushCmd(0x1b, 0x45, 0x00);
+  }
+  if (payload.commercialName) pushLine(`Serveur / Comm. : ${payload.commercialName}`);
+  if (payload.contactLine) pushLine(`Contact : ${payload.contactLine}`);
+
+  // Left align items
+  pushCmd(0x1b, 0x61, 0x00);
+  pushLine('='.repeat(COLS));
+  pushCmd(0x1b, 0x45, 0x01);
+  pushRow('QTE  ARTICLE', 'TOTAL');
+  pushCmd(0x1b, 0x45, 0x00);
+  pushLine('-'.repeat(COLS));
+
+  for (const item of payload.items) {
+    pushRow(`${item.quantity}x ${item.description}`, item.total);
+    pushLine(`    P.U. : ${item.unitPrice} ${payload.currency}`);
+  }
+
+  pushLine('-'.repeat(COLS));
+  pushRow('Sous-total HT', `${payload.subtotal} ${payload.currency}`);
+  if (payload.taxLabel && payload.taxAmount) {
+    pushRow(payload.taxLabel, `${payload.taxAmount} ${payload.currency}`);
+  }
+
+  pushCmd(0x1b, 0x45, 0x01);
+  pushCmd(0x1d, 0x21, 0x01);
+  pushRow('TOTAL TTC', `${payload.totalTtc} ${payload.currency}`);
+  pushCmd(0x1d, 0x21, 0x00);
+  pushCmd(0x1b, 0x45, 0x00);
+
+  if (payload.notes) {
+    pushLine('-'.repeat(COLS));
+    for (const ln of wrapLine(`Notes : ${payload.notes}`, COLS)) {
+      pushLine(ln);
+    }
+  }
+
+  pushLine('='.repeat(COLS));
+  pushCmd(0x1b, 0x61, 0x01);
+  if (payload.footer) {
+    pushLine(payload.footer);
+  }
+
+  // Feed 4 lines & partial cut
+  pushCmd(0x1b, 0x64, 0x04);
+  pushCmd(0x1d, 0x56, 0x42, 0x00);
+
+  return bytesToBase64(out);
+}
+

@@ -10,7 +10,6 @@ import {
   Clock,
   LockOpen,
   AlertTriangle,
-  X,
   Banknote,
 } from 'lucide-react';
 import type {
@@ -28,9 +27,15 @@ import type { Route } from '../App';
 import type { CaisseWithUser } from '../hooks/useCaisses';
 import { getPosSalePaymentStatus, type TenderInput } from '../hooks/usePosSales';
 import { exportHtmlToPdf } from '../lib/pdf';
-import { printInIframe, printInIframeAsync, wrapDocument } from '../lib/printEngine';
+import { printInIframeAsync, wrapDocument } from '../lib/printEngine';
 import { resolveItemRouting } from '../lib/orderKitchenPrint';
-import { connectQzTray, isQzConnected } from '../lib/directPrint';
+import {
+  buildEscPos80mmOrderSlipBase64,
+  connectQzTray,
+  getDirectPrintConfig,
+  isQzConnected,
+  tryPrintCashReceiptDirect80mm,
+} from '../lib/directPrint';
 import { KitchenDispatchModal } from './KitchenDispatchModal';
 import {
   ConvertOrderToReceiptModal,
@@ -148,8 +153,10 @@ function buildOrderCustomerTicketBody(order: Order, settings: CompanySettings | 
 }
 
 const CUSTOMER_TICKET_CSS = `
+  @page { size: 80mm 200mm; margin: 0; }
   * { margin: 0; padding: 0; box-sizing: border-box; }
-  html, body { font-family: 'Courier New', Courier, monospace; font-size: 12px; color: #000000; background: #ffffff !important; line-height: 1.35; }
+  html, body { font-family: 'Courier New', Courier, monospace; font-size: 12px; color: #000000; background: #ffffff !important; line-height: 1.35; width: 80mm; max-width: 80mm; }
+  .doc-page.receipt { width: 100% !important; max-width: 80mm !important; padding: 0 !important; margin: 0 !important; }
   .company { text-align: center; font-weight: 900; font-size: 14.5px; letter-spacing: 0.6px; text-transform: uppercase; color: #000000; }
   .company-sub { text-align: center; font-size: 10.5px; font-weight: 700; color: #111111; margin-top: 1px; }
   .title   { text-align: center; font-weight: 900; font-size: 13.5px; letter-spacing: 1px; text-transform: uppercase; margin-top: 2px; color: #000000; }
@@ -201,11 +208,10 @@ export function OrderDetail({
   const [acting, setActing] = useState(false);
   const [pdfSaving, setPdfSaving] = useState(false);
   const [receiptPdfSaving, setReceiptPdfSaving] = useState(false);
-  const [ticketPdfSaving, setTicketPdfSaving] = useState(false);
+  const [printingBon, setPrintingBon] = useState(false);
   const [pdfError, setPdfError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [dispatchMode, setDispatchMode] = useState<'new' | 'all' | null>(null);
-  const [showCustomerTicketModal, setShowCustomerTicketModal] = useState(false);
   const [showConvertModal, setShowConvertModal] = useState(false);
   const [autoCreatedSale, setAutoCreatedSale] = useState<PosSale | null>(null);
   const [resolvedRemoteSale, setResolvedRemoteSale] = useState<PosSale | null>(null);
@@ -319,30 +325,67 @@ export function OrderDetail({
     });
   }, [order, settings]);
 
-  function printCustomerCopy() {
-    if (!order) return;
+  async function printCustomerCopy() {
+    if (!order || !customerTicketHtml || printingBon) return;
     setPdfError(null);
-    setShowCustomerTicketModal(true);
-  }
-
-  async function exportCustomerTicketPdf() {
-    if (!order || !customerTicketHtml) return;
-    setTicketPdfSaving(true);
-    setPdfError(null);
+    setPrintingBon(true);
     try {
-      await exportHtmlToPdf(customerTicketHtml, `ticket_client_${order.order_number}.pdf`, 'receipt');
-    } catch (err) {
-      setPdfError(err instanceof Error ? err.message : 'Erreur lors de la génération du PDF du ticket client.');
-    } finally {
-      setTicketPdfSaving(false);
-    }
-  }
+      const hasDirectChannel = isQzConnected() || Boolean(getDirectPrintConfig().bridgeUrl);
+      if (hasDirectChannel) {
+        const cur = settings?.currency ?? 'FCFA';
+        const dateStr = new Date(order.date).toLocaleDateString('fr-FR', {
+          day: '2-digit',
+          month: '2-digit',
+          year: 'numeric',
+        });
+        const escposBase64 = buildEscPos80mmOrderSlipBase64({
+          companyName: settings?.name ?? 'MON ENTREPRISE',
+          companyAddress: settings?.address
+            ? `${settings.address}${settings.city ? ', ' + settings.city : ''}`
+            : settings?.city ?? null,
+          companyPhone: settings?.phone ?? null,
+          orderNumber: order.order_number,
+          dateStr,
+          statusLabel: ORDER_STATUS_LABELS[order.status],
+          customerName: order.customer?.name ?? null,
+          commercialName: order.commercial?.name ?? null,
+          contactLine: order.contact_name
+            ? `${order.contact_name}${order.contact_phone ? ' - ' + order.contact_phone : ''}`
+            : null,
+          currency: cur,
+          items: (order.items ?? []).map(i => ({
+            quantity: String(i.quantity),
+            description: i.description,
+            unitPrice: fmt(i.unit_price),
+            total: fmt(i.total),
+          })),
+          subtotal: fmt(order.subtotal),
+          taxLabel: order.tax_rate > 0 ? `TVA (${order.tax_rate}%)` : null,
+          taxAmount: order.tax_rate > 0 ? fmt(order.tax_amount) : null,
+          totalTtc: fmt(order.total),
+          notes: order.notes ?? null,
+          footer: settings?.invoice_footer || settings?.name || null,
+        });
+        try {
+          const sentDirect = await tryPrintCashReceiptDirect80mm({
+            escposBase64,
+            html: customerTicketHtml,
+            jobName: `Bon 80mm ${order.order_number}`,
+          });
+          if (sentDirect) {
+            onNavigate({ page: 'orders' });
+            return;
+          }
+        } catch {
+          // Fall back seamlessly to direct 80mm browser print
+        }
+      }
 
-  async function triggerCustomerTicketPrint() {
-    if (!customerTicketHtml) return;
-    await printInIframeAsync(customerTicketHtml);
-    setShowCustomerTicketModal(false);
-    onNavigate({ page: 'orders' });
+      await printInIframeAsync(customerTicketHtml);
+      onNavigate({ page: 'orders' });
+    } finally {
+      setPrintingBon(false);
+    }
   }
 
   async function exportLinkedReceiptPdf(sale: PosSale) {
@@ -470,11 +513,12 @@ export function OrderDetail({
             Bons postes
           </button>
           <button
-            onClick={printCustomerCopy}
-            className="flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 transition"
-            title="Aperçu et impression du bon de commande 80mm"
+            onClick={() => void printCustomerCopy()}
+            disabled={printingBon}
+            className="flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 transition disabled:opacity-50"
+            title="Imprimer directement le bon de commande au format 80mm"
           >
-            <Printer className="h-3.5 w-3.5" />
+            {printingBon ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Printer className="h-3.5 w-3.5" />}
             Bon 80mm
           </button>
           <button
@@ -814,75 +858,6 @@ export function OrderDetail({
           }}
           onClose={() => setOpenCaissePrompt(null)}
         />
-      )}
-
-      {/* Customer 80mm ticket preview modal (print + PDF download) */}
-      {showCustomerTicketModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
-          <div className="flex max-h-[90vh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-2xl">
-            <div className="flex items-center justify-between border-b border-gray-200 px-5 py-3.5">
-              <div className="flex items-center gap-2">
-                <Printer className="h-4 w-4 text-blue-600" />
-                <div>
-                  <h2 className="text-sm font-bold text-gray-900">Bon de commande (80mm)</h2>
-                  <p className="text-xs text-gray-500">{order.order_number}</p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowCustomerTicketModal(false)}
-                className="rounded-lg p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-700"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto bg-gray-100 p-4">
-              <div className="mx-auto w-[320px] max-w-full overflow-hidden rounded-lg border border-gray-300 bg-white shadow-sm">
-                <iframe
-                  title={`Ticket client ${order.order_number}`}
-                  srcDoc={customerTicketHtml}
-                  className="h-[420px] w-full border-0 bg-white"
-                />
-              </div>
-            </div>
-
-            {pdfError && (
-              <div className="border-t border-red-200 bg-red-50 px-5 py-2 text-xs font-medium text-red-700">
-                {pdfError}
-              </div>
-            )}
-
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-gray-200 bg-white px-5 py-3.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={triggerCustomerTicketPrint}
-                  className="flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-500 transition active:scale-95"
-                >
-                  <Printer className="h-4 w-4" />
-                  Imprimer
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void exportCustomerTicketPdf()}
-                  disabled={ticketPdfSaving}
-                  className="flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3.5 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 transition disabled:opacity-50"
-                >
-                  {ticketPdfSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileDown className="h-4 w-4" />}
-                  {ticketPdfSaving ? 'PDF…' : 'Télécharger PDF'}
-                </button>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowCustomerTicketModal(false)}
-                className="rounded-lg border border-gray-300 bg-white px-3.5 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50"
-              >
-                Fermer
-              </button>
-            </div>
-          </div>
-        </div>
       )}
 
       {/* Convert validated order or settle linked POS cash receipt modal */}

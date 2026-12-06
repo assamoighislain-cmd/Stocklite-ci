@@ -545,10 +545,20 @@ export function KitchenDispatchModal({
                     Télécharger override.crt
                   </button>
                 </div>
-                <ol className="list-decimal pl-4 space-y-0.5 text-[11px] leading-relaxed text-slate-600">
-                  <li>Cliquez sur <strong>Télécharger override.crt</strong> (vérifiez que le fichier s’appelle bien <code className="font-mono font-semibold text-slate-800">override.crt</code>).</li>
-                  <li>Copiez-le dans <code className="font-mono font-semibold text-slate-800">C:\Program Files\QZ Tray\override.crt</code> (Windows) puis fermez et relancez <strong>QZ Tray</strong>.</li>
-                  <li>Rechargez cette page : le bouclier passe au vert et vous pourrez cocher <strong>Remember this decision</strong> puis cliquer sur <strong>Allow</strong>.</li>
+                <ol className="list-decimal pl-4 space-y-1 text-[11px] leading-relaxed text-slate-600">
+                  <li>
+                    Cliquez sur <strong>Télécharger override.crt</strong> depuis <strong>ce navigateur</strong> et copiez le fichier dans{' '}
+                    <code className="font-mono font-semibold text-slate-800">C:\Program Files\QZ Tray\override.crt</code>.
+                  </li>
+                  <li>
+                    Ouvrez <code className="font-mono font-semibold text-slate-800">C:\Program Files\QZ Tray\qz-tray.properties</code> (en tant qu’administrateur) et ajoutez à la fin :{' '}
+                    <code className="rounded bg-white px-1.5 py-0.5 font-mono font-semibold text-emerald-900 border border-emerald-200">
+                      authcert.override=C:/Program Files/QZ Tray/override.crt
+                    </code>
+                  </li>
+                  <li>
+                    Fermez complètement QZ Tray (clic droit → <strong>Exit</strong>), relancez-le puis rechargez cette page : <strong>Trusted</strong> passera au vert et <strong>Remember this decision + Allow</strong> sera actif.
+                  </li>
                 </ol>
               </div>
 
