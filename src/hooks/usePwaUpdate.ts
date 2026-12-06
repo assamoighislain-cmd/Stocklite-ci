@@ -1,13 +1,20 @@
 import { useEffect } from 'react';
-import { registerSW } from 'virtual:pwa-register';
+import { registerSW, type RegisterSWOptions } from 'virtual:pwa-register';
 
-const UPDATE_CHECK_INTERVAL_MS = 15 * 60 * 1000; // 15 minutes
-const VISIBILITY_CHECK_THRESHOLD_MS = 5 * 60 * 1000; // 5 minutes
+const UPDATE_CHECK_INTERVAL_MS = 2 * 60 * 1000; // 2 minutes
+const VISIBILITY_CHECK_THRESHOLD_MS = 30 * 1000; // 30 seconds
+
+type SilentRegisterSWOptions = RegisterSWOptions & {
+  /**
+   * Intercepts vite-plugin-pwa's default `window.location.reload()` when a
+   * newly activated Service Worker takes control.
+   */
+  onNeedReload?: () => void;
+};
 
 /**
- * Télécharge et met en cache les mises à jour de l'application en arrière-plan
- * sans jamais recharger la fenêtre en cours. La nouvelle version s'active
- * naturellement lors de la prochaine ouverture de l'application.
+ * Télécharge, active et met en cache les mises à jour de l'application
+ * silencieusement en arrière-plan sans jamais recharger la page en cours.
  */
 export function usePwaUpdate() {
   useEffect(() => {
@@ -20,17 +27,23 @@ export function usePwaUpdate() {
       void swRegistration.update().catch(() => {});
     };
 
-    registerSW({
+    const options: SilentRegisterSWOptions = {
       immediate: true,
       onRegisteredSW(_swUrl, registration) {
         swRegistration = registration;
+        // Vérification immédiate en arrière-plan au démarrage
+        checkForUpdateInBackground();
       },
       onNeedRefresh() {
-        // Ne pas appeler updateSW(true) ni window.location.reload() :
-        // les nouveaux fichiers sont déjà téléchargés en arrière-plan et
-        // s'activeront sans interrompre la fenêtre en cours.
+        // Mise à jour gérée silencieusement en arrière-plan sans recharger la page
       },
-    });
+      onNeedReload() {
+        // Ne jamais appeler window.location.reload() lors de l'activation du nouveau SW :
+        // les nouveaux fichiers sont déjà en cache et s'appliquent sans couper la session.
+      },
+    };
+
+    registerSW(options);
 
     const intervalId = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
