@@ -65,7 +65,7 @@ const A4_PAGE_CSS = `
 
 const RECEIPT_PAGE_CSS = `
   @page {
-    size: 80mm auto;
+    size: 80mm 200mm;
     margin: 0;
   }
   @media print {
@@ -434,25 +434,47 @@ export function printInIframeAsync(html: string): Promise<void> {
     const pageExtraction = processAtRuleBlocks(cleanedCss, /@page\b[^{]*/gi, 'extract');
     cleanedCss = pageExtraction.css;
 
-    const pageRule =
+    const extractedPageRule =
       pageExtraction.extracted.length > 0
         ? pageExtraction.extracted[pageExtraction.extracted.length - 1]
-        : isReceipt
-          ? '@page { size: 80mm auto; margin: 0; }'
-          : '@page { size: A4; margin: 14mm 12mm 16mm 12mm; }';
+        : '';
+
+    const defaultPageRule = isReceipt
+      ? '@page { size: 80mm 200mm; margin: 0; }'
+      : extractedPageRule || '@page { size: A4; margin: 14mm 12mm 16mm 12mm; }';
 
     const scopedDocCss = scopePrintCss(cleanedCss, `#${DIRECT_PRINT_ROOT_ID}`);
 
-    const styleEl = document.createElement('style');
-    styleEl.id = DIRECT_PRINT_STYLE_ID;
-    styleEl.textContent = `
+    const buildPrintStyle = (resolvedPageRule: string): string => `
 #${DIRECT_PRINT_ROOT_ID} {
   display: none !important;
 }
-${pageRule}
-@media print {
-  ${pageRule}
 ${scopedDocCss}
+#${DIRECT_PRINT_ROOT_ID}[data-measuring="true"] {
+  display: block !important;
+  position: fixed !important;
+  left: -9999px !important;
+  top: 0 !important;
+  width: 80mm !important;
+  max-width: 80mm !important;
+  margin: 0 !important;
+  padding: 2mm 3mm 5mm !important;
+  background: #ffffff !important;
+  box-sizing: border-box !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+#${DIRECT_PRINT_ROOT_ID}[data-measuring="true"] .doc-page.receipt {
+  width: 100% !important;
+  max-width: 80mm !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: none !important;
+  box-shadow: none !important;
+}
+${resolvedPageRule}
+@media print {
+  ${resolvedPageRule}
   html, body {
     background: #ffffff !important;
     color: #000000 !important;
@@ -498,6 +520,10 @@ ${scopedDocCss}
 }
 `;
 
+    const styleEl = document.createElement('style');
+    styleEl.id = DIRECT_PRINT_STYLE_ID;
+    styleEl.textContent = buildPrintStyle(defaultPageRule);
+
     const rootEl = document.createElement('div');
     rootEl.id = DIRECT_PRINT_ROOT_ID;
     rootEl.setAttribute('aria-hidden', 'true');
@@ -509,6 +535,19 @@ ${scopedDocCss}
     if (docTitle) {
       document.title = docTitle;
     }
+
+    const applyExactReceiptPageSize = () => {
+      if (!isReceipt) return;
+      rootEl.setAttribute('data-measuring', 'true');
+      const measuredPx = Math.max(
+        rootEl.scrollHeight,
+        Math.ceil(rootEl.getBoundingClientRect().height),
+      );
+      rootEl.removeAttribute('data-measuring');
+      // CSS Paged Media requires two explicit lengths (`80mm <height>mm`); `80mm auto` is discarded by Chromium.
+      const heightMm = Math.max(80, Math.min(2000, Math.ceil((measuredPx * 25.4) / 96) + 12));
+      styleEl.textContent = buildPrintStyle(`@page { size: 80mm ${heightMm}mm; margin: 0; }`);
+    };
 
     let cleaned = false;
     let resolved = false;
@@ -567,6 +606,7 @@ ${scopedDocCss}
     window.addEventListener('afterprint', onAfterPrint, { once: true });
 
     const executePrint = () => {
+      applyExactReceiptPageSize();
       // Force style/layout flush before invoking the native browser print dialog
       void rootEl.offsetHeight;
       try {

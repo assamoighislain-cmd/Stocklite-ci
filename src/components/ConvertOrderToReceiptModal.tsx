@@ -30,6 +30,9 @@ import { printInIframe, wrapDocument } from '../lib/printEngine';
 import { exportHtmlToPdf } from '../lib/pdf';
 import {
   buildEscPos80mmCashReceiptBase64,
+  connectQzTray,
+  getDirectPrintConfig,
+  isQzConnected,
   tryPrintCashReceiptDirect80mm,
 } from '../lib/directPrint';
 
@@ -87,7 +90,7 @@ function getQuickBills(targetAmount: number): number[] {
 
 const CASH_RECEIPT_CSS = `
   @page {
-    size: 80mm auto;
+    size: 80mm 200mm;
     margin: 0;
   }
   * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -370,15 +373,18 @@ export async function printOrderCashReceipt80mm(
     footer: settings?.invoice_footer || 'Merci pour votre visite !',
   });
 
-  try {
-    const sentDirect = await tryPrintCashReceiptDirect80mm({
-      escposBase64,
-      html,
-      jobName: `Reçu 80mm ${sale.sale_number}`,
-    });
-    if (sentDirect) return;
-  } catch {
-    // Fall back seamlessly to 80mm browser print if direct bridge fails
+  const hasDirectChannel = isQzConnected() || Boolean(getDirectPrintConfig().bridgeUrl);
+  if (hasDirectChannel) {
+    try {
+      const sentDirect = await tryPrintCashReceiptDirect80mm({
+        escposBase64,
+        html,
+        jobName: `Reçu 80mm ${sale.sale_number}`,
+      });
+      if (sentDirect) return;
+    } catch {
+      // Fall back seamlessly to 80mm browser print if direct bridge fails
+    }
   }
 
   printInIframe(html);
@@ -601,6 +607,13 @@ function ReceiptManageBody({
   const [pdfSaving, setPdfSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+
+  // Silently probe QZ Tray on mount so clicking Imprimer (80mm) stays synchronous when QZ Tray is not running
+  useEffect(() => {
+    if (!isQzConnected()) {
+      void connectQzTray(600);
+    }
+  }, []);
 
   // Keep settlement default amount synced when sale changes (e.g., after a partial payment)
   useEffect(() => {
@@ -1037,7 +1050,7 @@ function ReceiptManageBody({
                 onChange={e => setPrintAfterSettle(e.target.checked)}
                 className="h-4 w-4 rounded border-gray-300 text-emerald-600 focus:ring-emerald-500"
               />
-              Imprimer après règlement
+              Imprimer après règlement (80mm)
             </label>
             <button
               type="submit"
@@ -1223,7 +1236,7 @@ function ReceiptManageBody({
             className="flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3.5 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-50"
           >
             {pdfSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileDown className="h-4 w-4" />}
-            {pdfSaving ? 'PDF…' : 'PDF reçu'}
+            {pdfSaving ? 'PDF…' : 'PDF reçu (80mm)'}
           </button>
         </div>
         <div className="flex items-center gap-2">
@@ -1624,7 +1637,7 @@ export function ConvertOrderToReceiptModal({
                 onChange={e => setAutoPrint(e.target.checked)}
                 className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
               />
-              Imprimer automatiquement le reçu de caisse
+              Imprimer automatiquement le reçu de caisse (80mm)
             </label>
 
             {error && (

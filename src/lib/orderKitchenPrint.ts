@@ -118,7 +118,7 @@ export function groupOrderItemsByPrinter(
 
 const TICKET_CSS = `
   @page {
-    size: 80mm auto;
+    size: 80mm 200mm;
     margin: 0;
   }
   * { margin: 0; padding: 0; box-sizing: border-box; }

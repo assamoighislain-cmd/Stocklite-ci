@@ -606,13 +606,19 @@ export function InvoiceDetail({ invoiceId, settings, activeContract, fetchOne, o
                 if (!el) {
                   el = document.createElement('style');
                   el.id = 'print-page-style';
-                  el.textContent = printMode === 'delivery'
-                    ? '@media print { @page { size: A4; margin: 10mm; } }'
-                    : '@media print { @page { size: 80mm auto; margin: 2mm; } }';
-                  if (printMode === 'delivery-receipt') {
-                    el.textContent = '@media print { @page { size: 80mm auto; margin: 2mm; } }';
-                  }
                   document.head.appendChild(el);
+                }
+                if (printMode === 'delivery') {
+                  el.textContent = '@page { size: A4; margin: 10mm; } @media print { @page { size: A4; margin: 10mm; } }';
+                } else {
+                  const targetEl = document.getElementById(
+                    printMode === 'delivery-receipt' ? 'delivery-receipt-print' : 'receipt-print',
+                  );
+                  const measuredPx = targetEl
+                    ? Math.max(targetEl.scrollHeight, Math.ceil(targetEl.getBoundingClientRect().height))
+                    : 750;
+                  const heightMm = Math.max(80, Math.min(2000, Math.ceil((measuredPx * 25.4) / 96) + 14));
+                  el.textContent = `@page { size: 80mm ${heightMm}mm; margin: 0; } @media print { @page { size: 80mm ${heightMm}mm; margin: 0; } }`;
                 }
                 setTimeout(() => window.print(), 50);
               }}

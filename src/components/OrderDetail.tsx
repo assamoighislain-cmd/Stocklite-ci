@@ -30,6 +30,7 @@ import { getPosSalePaymentStatus, type TenderInput } from '../hooks/usePosSales'
 import { exportHtmlToPdf } from '../lib/pdf';
 import { printInIframe, printInIframeAsync, wrapDocument } from '../lib/printEngine';
 import { resolveItemRouting } from '../lib/orderKitchenPrint';
+import { connectQzTray, isQzConnected } from '../lib/directPrint';
 import { KitchenDispatchModal } from './KitchenDispatchModal';
 import {
   ConvertOrderToReceiptModal,
@@ -222,6 +223,12 @@ export function OrderDetail({
   useEffect(() => {
     void reloadOrder();
   }, [reloadOrder]);
+
+  useEffect(() => {
+    if (!isQzConnected()) {
+      void connectQzTray(600);
+    }
+  }, []);
 
   const matchingOpenCaisses = useMemo(() => {
     if (!order) return openCaisses;
@@ -598,7 +605,7 @@ export function OrderDetail({
                 }`}
               >
                 <FileDown className="h-3.5 w-3.5" />
-                {receiptPdfSaving ? 'PDF…' : 'PDF reçu'}
+                {receiptPdfSaving ? 'PDF…' : 'PDF reçu (80mm)'}
               </button>
             </div>
           </div>

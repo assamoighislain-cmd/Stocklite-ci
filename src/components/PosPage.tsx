@@ -147,7 +147,7 @@ function buildReceiptHtml(sale: PosSale, settings: CompanySettings | null, produ
   .customer { font-size: 12px; text-align: center; font-weight: 700; color: #000; }
 
   @media print {
-    @page { size: 80mm auto; margin: 0; }
+    @page { size: 80mm 200mm; margin: 0; }
     body { padding: 2mm 3mm 5mm; }
   }
 </style></head>
@@ -301,7 +301,7 @@ function buildOrderTicketHtml(sale: PosSale, settings: CompanySettings | null, p
   .footer { text-align: center; font-size: 11px; font-weight: 700; color: #000; margin-top: 6px; }
 
   @media print {
-    @page { size: 80mm auto; margin: 0; }
+    @page { size: 80mm 200mm; margin: 0; }
     body { padding: 2mm 3mm 5mm; }
   }
 </style></head>

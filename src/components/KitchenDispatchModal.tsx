@@ -10,6 +10,7 @@ import {
   RefreshCw,
   Zap,
   Download,
+  ShieldCheck,
 } from 'lucide-react';
 import type { CompanySettings, Order, OrderItem, Product, ProductFamily } from '../types';
 import {
@@ -22,6 +23,7 @@ import {
 } from '../lib/orderKitchenPrint';
 import {
   connectQzTray,
+  downloadQzOverrideCert,
   getDirectPrintConfig,
   getOsDefaultPrinter,
   listOsPrinters,
@@ -509,6 +511,43 @@ export function KitchenDispatchModal({
                     </button>
                   )}
                 </div>
+              </div>
+
+              {/* QZ Tray trust certificate (eliminates "Untrusted website" prompt) */}
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-700" />
+                    <p className="font-bold text-slate-900">
+                      Supprimer le message « Untrusted website »
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void downloadQzOverrideCert()
+                        .then(() =>
+                          setTestNotice({
+                            ok: true,
+                            text: 'Certificat « override.crt » téléchargé. Ajoutez-le dans QZ Tray → Site Manager (+) ou dans C:\\Program Files\\QZ Tray\\ puis redémarrez QZ Tray.',
+                          }),
+                        )
+                        .catch(err =>
+                          setTestNotice({
+                            ok: false,
+                            text: err instanceof Error ? err.message : 'Impossible de générer le certificat.',
+                          }),
+                        );
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-500 transition"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Télécharger override.crt
+                  </button>
+                </div>
+                <p className="text-[11px] leading-relaxed text-slate-600">
+                  Cochez <strong>Remember this decision</strong> puis <strong>Allow</strong> une seule fois lors de l’alerte QZ Tray, ou importez <strong>override.crt</strong> dans <strong>QZ Tray → Advanced → Site Manager (+)</strong> (puis redémarrez QZ Tray) pour imprimer sans aucune fenêtre.
+                </p>
               </div>
 
               {!directModeActive && (

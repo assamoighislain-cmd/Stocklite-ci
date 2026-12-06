@@ -150,7 +150,7 @@ function buildClosingHtml(
   * { margin:0; padding:0; box-sizing:border-box; }
   body { font-family: 'Courier New', monospace; font-size: 11px; color:#111; }
   @media screen { html { background:#e8e8e8; } body { width:80mm; margin:20px auto; padding:6mm 5mm 12mm; background:#fff; box-shadow:0 4px 20px rgba(0,0,0,.18); } }
-  @media print { @page { size:80mm auto; margin:0; } body { width:80mm; padding:3mm 4mm 8mm; } }
+  @media print { @page { size:80mm 200mm; margin:0; } body { width:80mm; padding:3mm 4mm 8mm; } }
   h1 { font-size:14px; text-align:center; font-weight:900; text-transform:uppercase; }
   .c { text-align:center; font-size:10px; color:#555; margin-top:1px; }
   .sep { border:none; border-top:1px dashed #999; margin:5px 0; }

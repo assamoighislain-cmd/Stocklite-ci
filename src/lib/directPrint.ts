@@ -1,4 +1,7 @@
 import qz from 'qz-tray';
+import { downloadQzOverrideCert, getOrCreateQzIdentity } from './qzCert';
+
+export { downloadQzOverrideCert };
 
 /* ═══════════════════════════════════════════════════════════════════════
    IMPRESSION DIRECTE 80mm VERS IMPRIMANTES RESPECTIVES (QZ TRAY / BRIDGE)
@@ -38,12 +41,24 @@ function ensureQzSecurity(): void {
   if (securityInitialized) return;
   securityInitialized = true;
   try {
+    qz.security.setSignatureAlgorithm('SHA512');
     qz.security.setCertificatePromise((resolve: (value?: string) => void) => {
-      resolve('');
+      getOrCreateQzIdentity()
+        .then(identity => resolve(identity.certPem))
+        .catch(() => {
+          // Fallback to anonymous only if Web Crypto is unavailable
+          resolve('');
+        });
     });
-    qz.security.setSignaturePromise(() => (resolve: (value?: string) => void) => {
-      resolve('');
-    });
+    qz.security.setSignaturePromise(
+      (toSign: string) =>
+        (resolve: (value?: string) => void, reject: (value?: string) => void) => {
+          getOrCreateQzIdentity()
+            .then(identity => identity.signBase64(toSign))
+            .then(sig => resolve(sig))
+            .catch(err => reject(err instanceof Error ? err.message : String(err)));
+        },
+    );
   } catch {
     // ignore if already configured
   }
@@ -549,7 +564,7 @@ export async function printTestTicket80mm(osPrinterName: string, config: DirectP
     items: [{ quantity: 1, description: 'Connexion directe OK (80mm)' }],
     companyName: 'StockLite',
   });
-  const html = `<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8"><style>@page{size:80mm auto;margin:0}body{width:80mm;margin:0;padding:3mm;font-family:'Courier New',monospace;font-size:13px;color:#000;background:#fff;text-align:center}.box{border:2px solid #000;padding:6px;font-weight:900;font-size:16px;text-transform:uppercase}</style></head><body><div class="box">${osPrinterName.replace(/[<>&"]/g, '')}</div><p style="margin-top:8px;font-weight:700">TEST IMPRESSION DIRECTE 80MM</p><p>${nowStr}</p></body></html>`;
+  const html = `<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8"><style>@page{size:80mm 120mm;margin:0}body{width:80mm;margin:0;padding:3mm;font-family:'Courier New',monospace;font-size:13px;color:#000;background:#fff;text-align:center}.box{border:2px solid #000;padding:6px;font-weight:900;font-size:16px;text-transform:uppercase}</style></head><body><div class="box">${osPrinterName.replace(/[<>&"]/g, '')}</div><p style="margin-top:8px;font-weight:700">TEST IMPRESSION DIRECTE 80MM</p><p>${nowStr}</p></body></html>`;
 
   if (config.bridgeUrl) {
     await printViaLocalBridge(config.bridgeUrl, osPrinterName, {
