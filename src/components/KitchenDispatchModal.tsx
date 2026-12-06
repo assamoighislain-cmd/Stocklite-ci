@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Printer,
   CheckCircle2,
@@ -9,6 +9,7 @@ import {
   Settings2,
   RefreshCw,
   Zap,
+  Download,
 } from 'lucide-react';
 import type { CompanySettings, Order, OrderItem, Product, ProductFamily } from '../types';
 import {
@@ -38,6 +39,8 @@ interface KitchenDispatchModalProps {
   families: ProductFamily[];
   settings: CompanySettings | null;
   onMarkItemsPrinted?: (itemIds: string[]) => Promise<void>;
+  /** Called automatically once every pending station ticket has been printed without errors. */
+  onAllPrinted?: () => void;
   onClose: () => void;
   /** Optional title override when reprinting an entire order */
   reprintAll?: boolean;
@@ -55,10 +58,31 @@ export function KitchenDispatchModal({
   families,
   settings,
   onMarkItemsPrinted,
+  onAllPrinted,
   onClose,
   reprintAll = false,
 }: KitchenDispatchModalProps) {
   const [sentMap, setSentMap] = useState<Record<string, SentRecord>>({});
+  const autoCloseTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (autoCloseTimerRef.current !== null) {
+        window.clearTimeout(autoCloseTimerRef.current);
+      }
+    };
+  }, []);
+
+  const scheduleAllPrinted = useCallback(() => {
+    if (!onAllPrinted) return;
+    if (autoCloseTimerRef.current !== null) {
+      window.clearTimeout(autoCloseTimerRef.current);
+    }
+    autoCloseTimerRef.current = window.setTimeout(() => {
+      autoCloseTimerRef.current = null;
+      onAllPrinted();
+    }, 350);
+  }, [onAllPrinted]);
   const [stationErrors, setStationErrors] = useState<Record<string, string>>({});
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [activeProgress, setActiveProgress] = useState<{
@@ -187,6 +211,17 @@ export function KitchenDispatchModal({
         ...prev,
         [key]: { targetPrinter: outcome.targetPrinter, channel: outcome.channel },
       }));
+
+      const allStationKeys = [
+        ...routing.groups.map(g => g.printerName),
+        ...(routing.unassigned.length > 0 ? ['__default'] : []),
+      ];
+      const allDone =
+        allStationKeys.length > 0 &&
+        allStationKeys.every(k => k === key || Boolean(sentMap[k]));
+      if (allDone) {
+        scheduleAllPrinted();
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Échec de l’envoi vers l’imprimante.';
       setStationErrors(prev => ({ ...prev, [key]: msg }));
@@ -210,6 +245,7 @@ export function KitchenDispatchModal({
 
     setBusyKey('__all');
     setStationErrors({});
+    let hadError = false;
     try {
       await dispatchAllKitchenTickets(order, settings, batch, isComplement, {
         ctx: {
@@ -232,9 +268,13 @@ export function KitchenDispatchModal({
           }));
         },
         onStationError: (station, error) => {
+          hadError = true;
           setStationErrors(prev => ({ ...prev, [station.key]: error.message }));
         },
       });
+      if (!hadError) {
+        scheduleAllPrinted();
+      }
     } finally {
       setActiveProgress(null);
       setBusyKey(null);
@@ -472,9 +512,27 @@ export function KitchenDispatchModal({
               </div>
 
               {!directModeActive && (
-                <p className="text-[11px] leading-relaxed text-slate-500">
-                  Pour un envoi direct sans fenêtre vers chaque imprimante 80mm (Bar, Cuisine…), installez et lancez l’agent gratuit <strong>QZ Tray</strong> sur le poste de caisse puis cliquez sur <strong>Détecter</strong>. Sans agent local, chaque bon 80mm est lancé séparément poste par poste.
-                </p>
+                <div className="rounded-lg border border-blue-200 bg-blue-50/70 p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="font-bold text-slate-900">
+                      Installer QZ Tray sur ce poste (gratuit)
+                    </p>
+                    <a
+                      href="https://qz.io/download/"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-blue-500 transition"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Télécharger QZ Tray
+                    </a>
+                  </div>
+                  <ol className="list-decimal pl-4 space-y-0.5 text-[11px] leading-relaxed text-slate-600">
+                    <li>Téléchargez et installez <strong>QZ Tray</strong> (Windows, macOS ou Linux) sur le poste de caisse.</li>
+                    <li>Lancez QZ Tray (icône imprimante verte dans la barre des tâches) puis cliquez sur <strong>Détecter</strong>.</li>
+                    <li>Au premier envoi, cochez <strong>Remember this decision</strong> et cliquez sur <strong>Allow</strong> pour imprimer ensuite sans aucune fenêtre.</li>
+                  </ol>
+                </div>
               )}
 
               {testNotice && (

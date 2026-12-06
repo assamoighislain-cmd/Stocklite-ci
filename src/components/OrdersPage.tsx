@@ -543,6 +543,7 @@ export function OrdersPage({
           families={families}
           settings={settings}
           onMarkItemsPrinted={onMarkItemsPrinted}
+          onAllPrinted={() => setDispatchOrderId(null)}
           onClose={() => setDispatchOrderId(null)}
         />
       )}

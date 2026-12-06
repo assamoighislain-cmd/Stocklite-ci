@@ -28,7 +28,7 @@ import type { Route } from '../App';
 import type { CaisseWithUser } from '../hooks/useCaisses';
 import { getPosSalePaymentStatus, type TenderInput } from '../hooks/usePosSales';
 import { exportHtmlToPdf } from '../lib/pdf';
-import { printInIframe, wrapDocument } from '../lib/printEngine';
+import { printInIframe, printInIframeAsync, wrapDocument } from '../lib/printEngine';
 import { resolveItemRouting } from '../lib/orderKitchenPrint';
 import { KitchenDispatchModal } from './KitchenDispatchModal';
 import {
@@ -330,9 +330,11 @@ export function OrderDetail({
     }
   }
 
-  function triggerCustomerTicketPrint() {
+  async function triggerCustomerTicketPrint() {
     if (!customerTicketHtml) return;
-    printInIframe(customerTicketHtml);
+    await printInIframeAsync(customerTicketHtml);
+    setShowCustomerTicketModal(false);
+    onNavigate({ page: 'orders' });
   }
 
   async function exportLinkedReceiptPdf(sale: PosSale) {
@@ -775,6 +777,10 @@ export function OrderDetail({
           families={families}
           settings={settings}
           onMarkItemsPrinted={handleMarkPrinted}
+          onAllPrinted={() => {
+            setDispatchMode(null);
+            onNavigate({ page: 'orders' });
+          }}
           onClose={() => {
             setDispatchMode(null);
             void reloadOrder();

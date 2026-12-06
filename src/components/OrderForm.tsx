@@ -930,10 +930,13 @@ export function OrderForm({
           families={families}
           settings={settings}
           onMarkItemsPrinted={handleMarkPrintedInModal}
-          onClose={() => {
-            const targetId = dispatchOrder.id;
+          onAllPrinted={() => {
             setDispatchOrder(null);
-            onNavigate({ page: 'order-detail', id: targetId });
+            onNavigate({ page: 'orders' });
+          }}
+          onClose={() => {
+            setDispatchOrder(null);
+            onNavigate({ page: 'orders' });
           }}
         />
       )}
