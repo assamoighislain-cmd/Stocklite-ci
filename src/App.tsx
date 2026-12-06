@@ -63,6 +63,7 @@ import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { useOfflineQueue } from './hooks/useOfflineQueue';
 import { useRealtimeSync } from './hooks/useRealtimeSync';
 import { usePwaUpdate } from './hooks/usePwaUpdate';
+import { ensureLocalBridgeRunning } from './lib/directPrint';
 import { supabase, isSupabaseConfigured } from './lib/supabase';
 import { setMeta as cacheMeta, getMeta as getCachedMeta } from './lib/offlineDb';
 
@@ -1196,6 +1197,12 @@ export default function App() {
   usePwaUpdate();
   const { session, profile, loading, signIn, signUp, signOut, refreshProfile } = useAuth();
   const [tenantInfo, setTenantInfo] = useState<{ name: string; license_expires_at: string | null } | null>(null);
+
+  const sessionUserId = session?.user?.id ?? null;
+  useEffect(() => {
+    if (!sessionUserId) return;
+    void ensureLocalBridgeRunning();
+  }, [sessionUserId]);
 
   const profileId = profile?.id ?? null;
   const profileRole = profile?.role ?? null;

@@ -7,9 +7,11 @@ import { useSalesContracts } from '../hooks/useSalesContracts';
 import {
   downloadWindowsPrintBridge,
   getDirectPrintConfig,
+  launchLocalPrintBridgeProtocol,
   printTestTicket80mm,
   probeLocalBridge,
   saveDirectPrintConfig,
+  wasLocalBridgeInstalled,
   type DirectPrintConfig,
 } from '../lib/directPrint';
 
@@ -367,6 +369,32 @@ function LocalPrintBridgeSection() {
     }
   }
 
+  async function handleWakeBridge() {
+    setChecking(true);
+    setNotice(null);
+    try {
+      launchLocalPrintBridgeProtocol();
+      await new Promise(resolve => window.setTimeout(resolve, 1800));
+      const res = await probeLocalBridge(config.bridgeUrl, 2500);
+      setConnected(res.ok);
+      setPrinters(res.printers);
+      setDefaultOsPrinter(res.defaultPrinter);
+      if (res.ok) {
+        setNotice({
+          ok: true,
+          text: `Pont démarré automatiquement (${res.printers.length} imprimante${res.printers.length > 1 ? 's' : ''} détectée${res.printers.length > 1 ? 's' : ''}).`,
+        });
+      } else {
+        setNotice({
+          ok: false,
+          text: 'Le pont n’est pas encore installé sur ce PC. Téléchargez et lancez StockLite-Pont-Impression.bat une première fois.',
+        });
+      }
+    } finally {
+      setChecking(false);
+    }
+  }
+
   return (
     <div className="rounded-xl border border-emerald-200 bg-white p-5 space-y-4 shadow-xs">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -404,7 +432,7 @@ function LocalPrintBridgeSection() {
             downloadWindowsPrintBridge();
             setNotice({
               ok: true,
-              text: 'Fichier « StockLite-Pont-Impression.bat » téléchargé. Double-cliquez dessus sur votre PC Windows, puis cliquez sur « Détecter ».',
+              text: 'Fichier « StockLite-Pont-Impression.bat » téléchargé. Double-cliquez dessus une seule fois : il s’installe en démarrage automatique Windows et s’ouvrira automatiquement à vos connexions.',
             });
           }}
           className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-500 active:scale-95 transition"
@@ -412,6 +440,17 @@ function LocalPrintBridgeSection() {
           <Download className="h-4 w-4" />
           Télécharger le pont Windows (.bat)
         </button>
+        {!connected && wasLocalBridgeInstalled() && (
+          <button
+            type="button"
+            disabled={checking}
+            onClick={() => void handleWakeBridge()}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-500 transition disabled:opacity-50"
+          >
+            <Zap className="h-3.5 w-3.5" />
+            Démarrer le pont
+          </button>
+        )}
         <button
           type="button"
           disabled={checking}
@@ -428,7 +467,7 @@ function LocalPrintBridgeSection() {
           Cliquez sur <strong>Télécharger le pont Windows (.bat)</strong> pour récupérer <strong>StockLite-Pont-Impression.bat</strong>.
         </li>
         <li>
-          Double-cliquez sur le fichier téléchargé sur votre PC Windows (aucun Java, aucun certificat, aucun droit administrateur requis).
+          Double-cliquez dessus <strong>une seule fois</strong> : il s’installe silencieusement au démarrage de Windows (aucune fenêtre noire à garder ouverte) et s’active automatiquement dès que vous vous connectez à StockLite.
         </li>
         <li>
           Cliquez sur <strong>Détecter</strong> : vos imprimantes Windows apparaissent automatiquement et tous vos bons / reçus 80 mm s’impriment directement.

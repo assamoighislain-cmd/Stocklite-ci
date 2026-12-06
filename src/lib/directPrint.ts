@@ -36,6 +36,43 @@ export interface DirectPrintConfig {
 }
 
 const CONFIG_STORAGE_KEY = 'stocklite_direct_print_config_v1';
+const BRIDGE_INSTALLED_STORAGE_KEY = 'stocklite_local_bridge_installed_v1';
+
+export function wasLocalBridgeInstalled(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(BRIDGE_INSTALLED_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function markLocalBridgeInstalled(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(BRIDGE_INSTALLED_STORAGE_KEY, '1');
+  } catch {
+    // ignore storage errors
+  }
+}
+
+/**
+ * Triggers the per-user Windows custom URL protocol `stocklite-print://start`
+ * registered by `StockLite-Pont-Impression.bat` to wake up the background bridge.
+ */
+export function launchLocalPrintBridgeProtocol(): void {
+  if (typeof document === 'undefined') return;
+  try {
+    const a = document.createElement('a');
+    a.href = 'stocklite-print://start';
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    window.setTimeout(() => a.remove(), 300);
+  } catch {
+    // ignore protocol errors
+  }
+}
 
 const DEFAULT_CONFIG: DirectPrintConfig = {
   format: 'escpos',
@@ -236,8 +273,12 @@ export async function probeLocalBridge(
       typeof data?.defaultPrinter === 'string' && data.defaultPrinter.trim()
         ? data.defaultPrinter.trim()
         : null;
+    const ok = Boolean(data?.ok !== false);
+    if (ok) {
+      markLocalBridgeInstalled();
+    }
     return {
-      ok: Boolean(data?.ok !== false),
+      ok,
       baseUrl,
       printUrl,
       printers,
@@ -248,6 +289,26 @@ export async function probeLocalBridge(
   } finally {
     window.clearTimeout(timer);
   }
+}
+
+/**
+ * Called automatically when the user connects to StockLite:
+ * 1. Checks if the local Windows print bridge is already active (started via Windows Startup).
+ * 2. If not active yet, and the bridge was previously installed on this PC,
+ *    automatically invokes `stocklite-print://start` to launch it in the background.
+ */
+export async function ensureLocalBridgeRunning(): Promise<LocalBridgeProbeResult> {
+  const cfg = getDirectPrintConfig();
+  const initial = await probeLocalBridge(cfg.bridgeUrl, 1200);
+  if (initial.ok) return initial;
+
+  if (!wasLocalBridgeInstalled()) {
+    return initial;
+  }
+
+  launchLocalPrintBridgeProtocol();
+  await new Promise(resolve => window.setTimeout(resolve, 1800));
+  return probeLocalBridge(cfg.bridgeUrl, 2000);
 }
 
 export async function getOsDefaultPrinter(): Promise<string | null> {

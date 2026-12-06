@@ -491,10 +491,10 @@ export function KitchenDispatchModal({
                 </div>
                 <ol className="list-decimal pl-4 space-y-0.5 text-[11px] leading-relaxed text-slate-700">
                   <li>
-                    Téléchargez <strong>StockLite-Pont-Impression.bat</strong> (aucune installation, aucun Java, aucun droit administrateur requis).
+                    Téléchargez <strong>StockLite-Pont-Impression.bat</strong> (aucun Java, aucun certificat, aucun droit administrateur requis).
                   </li>
                   <li>
-                    Double-cliquez sur le fichier : une petite fenêtre noire s’ouvre et liste vos imprimantes Windows sur le port <strong>9100</strong>.
+                    Double-cliquez dessus <strong>une seule fois</strong> : il s’installe en arrière-plan au démarrage de Windows (sans fenêtre noire) et se relance automatiquement à la connexion.
                   </li>
                   <li>
                     Cliquez sur <strong>Détecter</strong> : vos imprimantes s’affichent immédiatement et l’impression directe 80 mm fonctionne sans aucune alerte.
