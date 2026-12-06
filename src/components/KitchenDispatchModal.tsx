@@ -545,9 +545,11 @@ export function KitchenDispatchModal({
                     Télécharger override.crt
                   </button>
                 </div>
-                <p className="text-[11px] leading-relaxed text-slate-600">
-                  Cochez <strong>Remember this decision</strong> puis <strong>Allow</strong> une seule fois lors de l’alerte QZ Tray, ou importez <strong>override.crt</strong> dans <strong>QZ Tray → Advanced → Site Manager (+)</strong> (puis redémarrez QZ Tray) pour imprimer sans aucune fenêtre.
-                </p>
+                <ol className="list-decimal pl-4 space-y-0.5 text-[11px] leading-relaxed text-slate-600">
+                  <li>Cliquez sur <strong>Télécharger override.crt</strong> (vérifiez que le fichier s’appelle bien <code className="font-mono font-semibold text-slate-800">override.crt</code>).</li>
+                  <li>Copiez-le dans <code className="font-mono font-semibold text-slate-800">C:\Program Files\QZ Tray\override.crt</code> (Windows) puis fermez et relancez <strong>QZ Tray</strong>.</li>
+                  <li>Rechargez cette page : le bouclier passe au vert et vous pourrez cocher <strong>Remember this decision</strong> puis cliquer sur <strong>Allow</strong>.</li>
+                </ol>
               </div>
 
               {!directModeActive && (
