@@ -114,6 +114,7 @@ function AppShell({
   const [route, setRoute] = useState<Route>(() => {
     const defaultRoute: Route =
       profile.role === 'super_admin' ? { page: 'tenants' } :
+      profile.role === 'auditeur_fne' ? { page: 'invoices' } :
       profile.role === 'caissier' ? { page: 'pos' } :
       profile.role === 'gerant'   ? { page: 'pos' } :
       profile.role === 'commercial' ? { page: 'orders' } :
@@ -134,7 +135,7 @@ function AppShell({
         if (param === 'orders' && (role === 'admin' || role === 'super_admin' || role === 'caissier' || role === 'gerant' || role === 'commercial')) {
           return { page: 'orders' };
         }
-        if (param === 'invoices' && (role === 'admin' || role === 'super_admin' || role === 'caissier' || role === 'gerant' || role === 'commercial' || role === 'controleur')) {
+        if (param === 'invoices' && (role === 'admin' || role === 'super_admin' || role === 'caissier' || role === 'gerant' || role === 'commercial' || role === 'controleur' || role === 'auditeur_fne')) {
           return { page: 'invoices' };
         }
         if (param === 'stock' && (role === 'admin' || role === 'super_admin' || role === 'gerant' || role === 'commercial' || role === 'caissier')) {
@@ -148,6 +149,7 @@ function AppShell({
 
   const isSuperAdmin = profile.role === 'super_admin';
   const isAdmin = profile.role === 'admin' || isSuperAdmin;
+  const isAuditeurFne = profile.role === 'auditeur_fne';
 
   const [tenantsList, setTenantsList] = useState<{ id: string; name: string }[]>([]);
   const [selectedTenantId, setSelectedTenantId] = useState<string | null>(profile.tenant_id ?? null);
@@ -192,7 +194,7 @@ function AppShell({
     createDeliveryNote: createDeliveryNote, validateDeliveryNote: validateDeliveryNote, deleteDeliveryNote: deleteDeliveryNote,
   } = useApprovisionnement(activeLocationId, effectiveTenantId);
 
-  const { invoices, loading: invLoading, fetchOne, create, update, applyPayment, remove: removeInvoice, createCreditNote, refetch: refetchInvoices, returnInvoiceItems } = useInvoices(activeLocationId, effectiveTenantId);
+  const { invoices, loading: invLoading, fetchOne, create, update, applyPayment, remove: removeInvoice, createCreditNote, refetch: refetchInvoices, returnInvoiceItems } = useInvoices(activeLocationId, effectiveTenantId, isAuditeurFne);
   const { orders, fetchOne: fetchOneOrder, create: createOrder, update: updateOrder, remove: removeOrder, convertToCashReceipt, markItemsPrinted, refetch: refetchOrders } = useOrders(activeLocationId, effectiveTenantId);
   const { customers, loading: custLoading, save: saveCustomer, remove: removeCustomer, refetch: refetchCustomers, fetchContacts, saveContact, removeContact } = useCustomers(activeLocationId, effectiveTenantId);
   const { products, save: saveProduct, remove: removeProduct, bulkImport, refetch: refetchProducts, fetchProductLocations, saveProductLocations, fetchProductSuppliers, saveProductSuppliers } = useProducts(activeLocationId, effectiveTenantId);
@@ -303,7 +305,11 @@ function AppShell({
   }, []);
 
   function navigate(r: Route) {
-    setRoute(r);
+    const safeRoute: Route =
+      isAuditeurFne && r.page !== 'invoices' && r.page !== 'invoice-detail'
+        ? { page: 'invoices' }
+        : r;
+    setRoute(safeRoute);
     setMobileOpen(false);
     window.scrollTo(0, 0);
   }
@@ -383,6 +389,21 @@ function AppShell({
   const loading = invLoading || custLoading;
 
   function renderPage() {
+    // Strict isolation for auditeur_fne: certified FNE invoices only (read-only)
+    if (isAuditeurFne && route.page !== 'invoices' && route.page !== 'invoice-detail') {
+      return (
+        <InvoicesPage
+          invoices={invoices}
+          onNavigate={navigate}
+          recordPayment={recordPayment}
+          refetchInvoices={refetchInvoices}
+          currency={currency}
+          readOnly
+          certifiedOnly
+        />
+      );
+    }
+
     // Route guards by role — gérant has full boutique access (all except settings/admin-users)
     if (route.page === 'dashboard'    && !isAdmin && !isGerant && !isControleur)  return null;
     if (route.page === 'settings'     && !isAdmin)               return null;
@@ -391,11 +412,11 @@ function AppShell({
     if (route.page === 'accounting'   && !isAdmin && !isGerant)  return null;
     if (route.page === 'caisse-closing' && !isAdmin && !isCaissier && !isGerant && !isControleur) return null;
     if (route.page === 'cash-ops'     && !isAdmin && !isCaissier && !isGerant && !isControleur) return null;
-    if (route.page === 'invoices'     && !isAdmin && !isCaissier && !isGerant && !isCommercial && !isControleur) return null;
+    if (route.page === 'invoices'     && !isAdmin && !isCaissier && !isGerant && !isCommercial && !isControleur && !isAuditeurFne) return null;
     if (route.page === 'invoice-report' && !isAdmin && !isGerant && !isControleur) return null;
     if (route.page === 'payment-journal' && !isAdmin && !isCaissier && !isGerant && !isControleur) return null;
     if (route.page === 'invoice-form' && !isAdmin && !isCaissier && !isGerant && !isCommercial && !isControleur) return null;
-    if (route.page === 'invoice-detail' && !isAdmin && !isCaissier && !isGerant && !isCommercial && !isControleur) return null;
+    if (route.page === 'invoice-detail' && !isAdmin && !isCaissier && !isGerant && !isCommercial && !isControleur && !isAuditeurFne) return null;
     if (route.page === 'orders'      && !isAdmin && !isCaissier && !isGerant && !isCommercial) return null;
     if (route.page === 'order-form'  && !isAdmin && !isCaissier && !isGerant && !isCommercial) return null;
     if (route.page === 'order-detail' && !isAdmin && !isCaissier && !isGerant && !isCommercial) return null;
@@ -516,7 +537,17 @@ function AppShell({
         );
 
       case 'invoices':
-        return <InvoicesPage invoices={invoices} onNavigate={navigate} recordPayment={recordPayment} refetchInvoices={refetchInvoices} currency={currency} />;
+        return (
+          <InvoicesPage
+            invoices={invoices}
+            onNavigate={navigate}
+            recordPayment={recordPayment}
+            refetchInvoices={refetchInvoices}
+            currency={currency}
+            readOnly={isAuditeurFne}
+            certifiedOnly={isAuditeurFne}
+          />
+        );
 
       case 'invoice-report':
         return <InvoiceReportPage invoices={invoices} currency={currency} />;
@@ -582,10 +613,13 @@ function AppShell({
             onUpdateStatus={update}
             onNavigate={navigate}
             recordPayment={recordPayment}
-            onCreateCreditNote={async id => {
-              const avoir = await createCreditNote(id);
-              if (avoir) navigate({ page: 'invoice-detail', id: avoir.id });
-            }}
+            readOnly={isAuditeurFne}
+            {...(!isAuditeurFne ? {
+              onCreateCreditNote: async id => {
+                const avoir = await createCreditNote(id);
+                if (avoir) navigate({ page: 'invoice-detail', id: avoir.id });
+              }
+            } : {})}
             {...(isAdmin || isSuperAdmin ? {
               onDelete: async id => {
                 await removeInvoice(id);
@@ -1086,7 +1120,7 @@ function AppShell({
               </div>
             )}
 
-            {(!isOnline || totalPendingCount > 0) && route.page !== 'pending-sales' && (
+            {(!isOnline || (!isAuditeurFne && totalPendingCount > 0)) && route.page !== 'pending-sales' && (
               <div className={`mb-4 flex items-center justify-between gap-3 flex-wrap rounded-xl border px-4 py-3 text-sm no-print ${
                 !isOnline
                   ? 'border-amber-300 bg-amber-50 text-amber-900'
@@ -1100,9 +1134,11 @@ function AppShell({
                       <WifiOff className="h-4.5 w-4.5 shrink-0 text-amber-600" />
                       <span className="font-bold">Mode hors ligne</span>
                       <span className="text-amber-800">
-                        {totalPendingCount > 0
-                          ? `— ${totalPendingCount} élément(s) enregistré(s) localement, synchronisation automatique dès retour du réseau`
-                          : '— vous pouvez continuer vos ventes et saisies normalement'}
+                        {isAuditeurFne
+                          ? '— consultation des factures FNE certifiées en cache local'
+                          : totalPendingCount > 0
+                            ? `— ${totalPendingCount} élément(s) enregistré(s) localement, synchronisation automatique dès retour du réseau`
+                            : '— vous pouvez continuer vos ventes et saisies normalement'}
                       </span>
                     </>
                   ) : errorCount > 0 ? (
@@ -1124,26 +1160,28 @@ function AppShell({
                   )}
                 </div>
 
-                <div className="flex items-center gap-2">
-                  {totalPendingCount > 0 && (
-                    <button
-                      onClick={() => navigate({ page: 'pending-sales' })}
-                      className="rounded-lg border border-slate-300/80 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition"
-                    >
-                      Voir la file ({totalPendingCount})
-                    </button>
-                  )}
-                  {isOnline && totalPendingCount > 0 && (
-                    <button
-                      onClick={() => { void syncNow(); }}
-                      disabled={syncing}
-                      className="flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-500 disabled:opacity-50 transition"
-                    >
-                      <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
-                      {syncing ? 'Synchro…' : 'Synchroniser'}
-                    </button>
-                  )}
-                </div>
+                {!isAuditeurFne && (
+                  <div className="flex items-center gap-2">
+                    {totalPendingCount > 0 && (
+                      <button
+                        onClick={() => navigate({ page: 'pending-sales' })}
+                        className="rounded-lg border border-slate-300/80 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition"
+                      >
+                        Voir la file ({totalPendingCount})
+                      </button>
+                    )}
+                    {isOnline && totalPendingCount > 0 && (
+                      <button
+                        onClick={() => { void syncNow(); }}
+                        disabled={syncing}
+                        className="flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-500 disabled:opacity-50 transition"
+                      >
+                        <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                        {syncing ? 'Synchro…' : 'Synchroniser'}
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             )}
             {renderPage()}

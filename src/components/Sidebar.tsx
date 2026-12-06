@@ -5,7 +5,7 @@ import {
   UserCog, LogOut, Store, ClipboardList, BookOpen, MapPin, UserCheck, Wallet,
   ArrowRightLeft, Tag,
   Gift, Truck, ClipboardCheck, Receipt, Building2, Presentation, Bell, PackageOpen,
-  CloudOff, BarChart3, CreditCard, ShoppingBag,
+  CloudOff, BarChart3, CreditCard, ShoppingBag, ShieldCheck,
 } from 'lucide-react';
 import type { Route } from '../App';
 import type { UserProfile, SalesLocation } from '../types';
@@ -54,6 +54,7 @@ function SidebarContent({ route, onNavigate, onClose, lowStockCount, profile, on
   const isGerant   = profile.role === 'gerant';
   const isCommercial = profile.role === 'commercial';
   const isControleur = profile.role === 'controleur';
+  const isAuditeurFne = profile.role === 'auditeur_fne';
   const isSuperAdmin = profile.role === 'super_admin';
   const canViewNotifications = isSuperAdmin || profile.role === 'admin';
 
@@ -123,10 +124,14 @@ function SidebarContent({ route, onNavigate, onClose, lowStockCount, profile, on
             </div>
           </div>
           {!isAdmin && (
-            <div className={`flex items-center gap-1.5 pl-10 ${profile.location ? '' : 'opacity-50'}`}>
+            <div className={`flex items-center gap-1.5 pl-10 ${profile.location || isAuditeurFne ? '' : 'opacity-50'}`}>
               <MapPin className="h-3 w-3 text-blue-400 shrink-0 lg:h-3.5 lg:w-3.5" />
               <span className="text-[11px] font-semibold text-blue-300 truncate lg:text-xs">
-                {profile.location ? profile.location.name : 'Aucune boutique assignée'}
+                {profile.location
+                  ? profile.location.name
+                  : isAuditeurFne
+                    ? 'Toutes les boutiques'
+                    : 'Aucune boutique assignée'}
               </span>
             </div>
           )}
@@ -139,7 +144,7 @@ function SidebarContent({ route, onNavigate, onClose, lowStockCount, profile, on
       </div>
 
       {/* New invoice shortcut (admin + caissier + gerant + controleur) */}
-      {!isCommercial && (
+      {!isCommercial && !isAuditeurFne && (
         <div className="p-3">
           <button
             onClick={() => go({ page: 'invoice-form' })}
@@ -189,6 +194,9 @@ function SidebarContent({ route, onNavigate, onClose, lowStockCount, profile, on
       ) : null}
 
       <nav className="flex-1 overflow-y-auto space-y-1 px-3 pb-3">
+        {isAuditeurFne && (
+          <NavBtn route={route} target={{ page: 'invoices' }} icon={ShieldCheck} label="Factures FNE" go={go} accent />
+        )}
         {(isAdmin || isGerant || isControleur) && (
           <NavBtn route={route} target={{ page: 'dashboard' }} icon={LayoutDashboard} label="Tableau de bord" go={go} />
         )}

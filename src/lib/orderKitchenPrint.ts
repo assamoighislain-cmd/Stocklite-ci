@@ -1,9 +1,20 @@
 import type { CompanySettings, Order, OrderItem, Product, ProductFamily } from '../types';
-import { printInIframe, wrapDocument } from './printEngine';
+import { printInIframeAsync, wrapDocument } from './printEngine';
+import {
+  buildEscPos80mmTicketBase64,
+  connectQzTray,
+  getDirectPrintConfig,
+  getOsDefaultPrinter,
+  listOsPrinters,
+  printViaLocalBridge,
+  printViaQzTray,
+  resolveTargetOsPrinter,
+  type DirectPrintConfig,
+} from './directPrint';
 
 /* ═══════════════════════════════════════════════════════════════════════
-   ROUTAGE ET IMPRESSION DES BONS DE COMMANDE PAR IMPRIMANTE (RESTAURANT)
-   Bar · Cuisine · Pâtisserie — Envoi incrémental des nouveaux articles
+   ROUTAGE ET IMPRESSION DES BONS DE COMMANDE 80mm PAR IMPRIMANTE
+   Bar · Cuisine · Pâtisserie — Envoi direct vers les imprimantes respectives
    ═══════════════════════════════════════════════════════════════════════ */
 
 export interface RoutedOrderItem {
@@ -24,6 +35,21 @@ export interface OrderRoutingResult {
   unassigned: RoutedOrderItem[];
   totalNewItems: number;
   totalNewQty: number;
+}
+
+export type DispatchChannel = 'qz' | 'bridge' | 'browser';
+
+export interface StationDispatchInput {
+  key: string;
+  printerName: string;
+  items: RoutedOrderItem[];
+}
+
+export interface StationDispatchOutcome {
+  key: string;
+  stationName: string;
+  targetPrinter: string;
+  channel: DispatchChannel;
 }
 
 function esc(str: string | null | undefined): string {
@@ -91,6 +117,10 @@ export function groupOrderItemsByPrinter(
 }
 
 const TICKET_CSS = `
+  @page {
+    size: 80mm auto;
+    margin: 0;
+  }
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body {
     font-family: 'Courier New', Courier, monospace;
@@ -98,11 +128,18 @@ const TICKET_CSS = `
     color: #000000;
     background: #ffffff !important;
     line-height: 1.35;
+    width: 80mm;
+    max-width: 80mm;
+  }
+  .doc-page.receipt {
+    width: 100% !important;
+    padding: 0 !important;
+    margin: 0 !important;
   }
   .ticket {
     width: 100%;
     background: #ffffff !important;
-    padding: 3mm 2mm 6mm;
+    padding: 0 0 2mm;
   }
   .ticket + .ticket {
     page-break-before: always;
@@ -155,12 +192,12 @@ const TICKET_CSS = `
   .sep-solid {
     border: none;
     border-top: 2px solid #000000;
-    margin: 7px 0;
+    margin: 6px 0;
   }
   .sep-dash {
     border: none;
     border-top: 1px dashed #000000;
-    margin: 6px 0;
+    margin: 5px 0;
   }
   table {
     width: 100%;
@@ -177,7 +214,7 @@ const TICKET_CSS = `
     background: #ffffff !important;
   }
   td {
-    padding: 5px 2px;
+    padding: 4.5px 2px;
     vertical-align: top;
     border-bottom: 1px dotted #666666;
     background: #ffffff !important;
@@ -186,14 +223,14 @@ const TICKET_CSS = `
     border-bottom: none;
   }
   .qty {
-    width: 18%;
+    width: 20%;
     text-align: center;
     font-weight: 900;
     font-size: 16px;
     white-space: nowrap;
   }
   .desc {
-    width: 82%;
+    width: 80%;
     font-size: 13.5px;
     font-weight: 700;
   }
@@ -226,20 +263,24 @@ const TICKET_CSS = `
   }
 `;
 
-function renderSingleTicketBody(
-  order: Order,
-  settings: CompanySettings | null,
-  printerName: string,
-  routedItems: RoutedOrderItem[],
-  isComplement: boolean,
-): string {
-  const nowStr = new Date().toLocaleString('fr-FR', {
+function formatTicketTimestamp(): string {
+  return new Date().toLocaleString('fr-FR', {
     day: '2-digit',
     month: '2-digit',
     year: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
   });
+}
+
+function renderSingleTicketBody(
+  order: Order,
+  settings: CompanySettings | null,
+  printerName: string,
+  routedItems: RoutedOrderItem[],
+  isComplement: boolean,
+  nowStr: string,
+): string {
   const totalQty = routedItems.reduce((s, r) => s + Number(r.item.quantity || 0), 0);
 
   const rowsHtml = routedItems
@@ -270,8 +311,8 @@ function renderSingleTicketBody(
       <table>
         <thead>
           <tr>
-            <th style="width:18%;text-align:center">Qté</th>
-            <th style="width:82%">Article</th>
+            <th style="width:20%;text-align:center">Qté</th>
+            <th style="width:80%">Article</th>
           </tr>
         </thead>
         <tbody>
@@ -293,40 +334,237 @@ function renderSingleTicketBody(
   `;
 }
 
+export function buildKitchenTicketHtml(
+  order: Order,
+  settings: CompanySettings | null,
+  printerName: string,
+  routedItems: RoutedOrderItem[],
+  isComplement: boolean,
+  nowStr = formatTicketTimestamp(),
+): string {
+  const body = renderSingleTicketBody(order, settings, printerName, routedItems, isComplement, nowStr);
+  return wrapDocument(body, {
+    format: 'receipt',
+    printOnly: true,
+    title: `Bon 80mm ${printerName} — ${order.order_number}`,
+    extraStyle: TICKET_CSS,
+  });
+}
+
+export interface DispatchContext {
+  config?: DirectPrintConfig;
+  qzAvailable?: boolean;
+  osPrinters?: string[];
+  osDefaultPrinter?: string | null;
+  forceBrowser?: boolean;
+}
+
+/**
+ * Dispatches a single 80mm station ticket directly to its target printer:
+ * 1. Local HTTP print bridge (if configured),
+ * 2. QZ Tray directly to the resolved OS printer (80mm ESC/POS or HTML),
+ * 3. Dedicated 80mm browser print job for this station (`printInIframeAsync`).
+ */
+export async function dispatchKitchenTicketToPrinter(
+  order: Order,
+  settings: CompanySettings | null,
+  station: StationDispatchInput,
+  isComplement: boolean,
+  ctx: DispatchContext = {},
+): Promise<StationDispatchOutcome> {
+  if (station.items.length === 0) {
+    return {
+      key: station.key,
+      stationName: station.printerName,
+      targetPrinter: station.printerName,
+      channel: 'browser',
+    };
+  }
+
+  const config = ctx.config ?? getDirectPrintConfig();
+  const nowStr = formatTicketTimestamp();
+  const fullHtml = buildKitchenTicketHtml(
+    order,
+    settings,
+    station.printerName,
+    station.items,
+    isComplement,
+    nowStr,
+  );
+  const escposBase64 = buildEscPos80mmTicketBase64({
+    stationName: station.printerName,
+    orderNumber: order.order_number,
+    timestamp: nowStr,
+    customerName: order.customer?.name ?? null,
+    serverName: order.commercial?.name ?? null,
+    isComplement,
+    items: station.items.map(r => ({
+      quantity: Number(r.item.quantity || 0),
+      description: r.item.description,
+      familyName: r.familyName,
+    })),
+    notes: order.notes ?? null,
+    companyName: settings?.name ?? null,
+  });
+  const jobName = `Bon 80mm ${station.printerName} — ${order.order_number}`;
+
+  if (!ctx.forceBrowser) {
+    // 1. Local HTTP Print Bridge (if configured)
+    if (config.bridgeUrl) {
+      const targetName =
+        (station.key === '__default'
+          ? config.defaultPrinter || station.printerName
+          : config.printerMap[station.key] || config.printerMap[station.printerName] || station.printerName);
+      await printViaLocalBridge(config.bridgeUrl, targetName, {
+        format: config.format,
+        escposBase64,
+        html: fullHtml,
+        jobName,
+      });
+      return {
+        key: station.key,
+        stationName: station.printerName,
+        targetPrinter: targetName,
+        channel: 'bridge',
+      };
+    }
+
+    // 2. QZ Tray direct silent routing to the respective OS printer (80mm)
+    const qzReady = ctx.qzAvailable ?? (await connectQzTray());
+    if (qzReady) {
+      const osPrinters = ctx.osPrinters ?? (await listOsPrinters());
+      const osDefault = ctx.osDefaultPrinter !== undefined ? ctx.osDefaultPrinter : await getOsDefaultPrinter();
+      const targetOsPrinter = resolveTargetOsPrinter(
+        station.key,
+        station.printerName,
+        osPrinters,
+        config,
+        osDefault,
+      );
+      if (targetOsPrinter) {
+        await printViaQzTray(targetOsPrinter, {
+          format: config.format,
+          escposBase64,
+          html: fullHtml,
+          jobName,
+        });
+        return {
+          key: station.key,
+          stationName: station.printerName,
+          targetPrinter: targetOsPrinter,
+          channel: 'qz',
+        };
+      }
+    }
+  }
+
+  // 3. Dedicated 80mm browser print job for this station
+  await printInIframeAsync(fullHtml);
+  return {
+    key: station.key,
+    stationName: station.printerName,
+    targetPrinter: station.printerName,
+    channel: 'browser',
+  };
+}
+
+/**
+ * Legacy helper kept for compatibility — prints a single 80mm ticket.
+ */
 export function printKitchenTicketForPrinter(
   order: Order,
   settings: CompanySettings | null,
   printerName: string,
   routedItems: RoutedOrderItem[],
   isComplement: boolean,
-): void {
-  if (routedItems.length === 0) return;
-  const body = renderSingleTicketBody(order, settings, printerName, routedItems, isComplement);
-  const fullHtml = wrapDocument(body, {
-    format: 'receipt',
-    printOnly: true,
-    title: `Bon ${printerName} — ${order.order_number}`,
-    extraStyle: TICKET_CSS,
-  });
-  printInIframe(fullHtml);
+): Promise<StationDispatchOutcome> {
+  return dispatchKitchenTicketToPrinter(
+    order,
+    settings,
+    { key: printerName, printerName, items: routedItems },
+    isComplement,
+  );
 }
 
+/**
+ * Dispatches each pending station's 80mm ticket individually to its respective
+ * printer (direct silent routing via QZ Tray / local bridge when active, or
+ * sequential per-station 80mm browser print jobs otherwise).
+ */
+export async function dispatchAllKitchenTickets(
+  order: Order,
+  settings: CompanySettings | null,
+  stations: StationDispatchInput[],
+  isComplement: boolean,
+  callbacks: {
+    ctx?: DispatchContext;
+    onStationStart?: (station: StationDispatchInput, index: number, total: number) => void;
+    onStationDone?: (outcome: StationDispatchOutcome, station: StationDispatchInput) => Promise<void> | void;
+    onStationError?: (station: StationDispatchInput, error: Error) => void;
+  } = {},
+): Promise<StationDispatchOutcome[]> {
+  const validStations = stations.filter(s => s.items.length > 0);
+  if (validStations.length === 0) return [];
+
+  const config = callbacks.ctx?.config ?? getDirectPrintConfig();
+  const useBridge = Boolean(!callbacks.ctx?.forceBrowser && config.bridgeUrl);
+  const qzAvailable =
+    callbacks.ctx?.forceBrowser || useBridge
+      ? false
+      : (callbacks.ctx?.qzAvailable ?? (await connectQzTray()));
+  const osPrinters = qzAvailable
+    ? (callbacks.ctx?.osPrinters ?? (await listOsPrinters()))
+    : [];
+  const osDefaultPrinter = qzAvailable
+    ? (callbacks.ctx?.osDefaultPrinter !== undefined ? callbacks.ctx.osDefaultPrinter : await getOsDefaultPrinter())
+    : null;
+
+  const sharedCtx: DispatchContext = {
+    config,
+    qzAvailable,
+    osPrinters,
+    osDefaultPrinter,
+    forceBrowser: callbacks.ctx?.forceBrowser,
+  };
+
+  const outcomes: StationDispatchOutcome[] = [];
+
+  for (let idx = 0; idx < validStations.length; idx++) {
+    const station = validStations[idx];
+    callbacks.onStationStart?.(station, idx, validStations.length);
+    try {
+      const outcome = await dispatchKitchenTicketToPrinter(
+        order,
+        settings,
+        station,
+        isComplement,
+        sharedCtx,
+      );
+      outcomes.push(outcome);
+      await callbacks.onStationDone?.(outcome, station);
+    } catch (err) {
+      const error = err instanceof Error ? err : new Error(String(err));
+      callbacks.onStationError?.(station, error);
+    }
+  }
+
+  return outcomes;
+}
+
+/**
+ * Legacy helper kept for compatibility — now dispatches each station individually
+ * to its respective printer at 80mm instead of merging all stations into one print job.
+ */
 export function printAllKitchenTickets(
   order: Order,
   settings: CompanySettings | null,
   groups: { printerName: string; items: RoutedOrderItem[] }[],
   isComplement: boolean,
-): void {
-  const validGroups = groups.filter(g => g.items.length > 0);
-  if (validGroups.length === 0) return;
-  const body = validGroups
-    .map(g => renderSingleTicketBody(order, settings, g.printerName, g.items, isComplement))
-    .join('\n');
-  const fullHtml = wrapDocument(body, {
-    format: 'receipt',
-    printOnly: true,
-    title: `Bons de commande — ${order.order_number}`,
-    extraStyle: TICKET_CSS,
-  });
-  printInIframe(fullHtml);
+): Promise<StationDispatchOutcome[]> {
+  return dispatchAllKitchenTickets(
+    order,
+    settings,
+    groups.map(g => ({ key: g.printerName, printerName: g.printerName, items: g.items })),
+    isComplement,
+  );
 }

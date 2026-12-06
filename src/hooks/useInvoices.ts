@@ -45,15 +45,24 @@ function calcTotals(items: LineItemInput[], taxRate: number, remise = 0, airsiRa
   return { subtotal: total_ht, tax_amount, airsi_amount, total: Math.max(total_ttc, 0) };
 }
 
-export function useInvoices(locationId?: string | null, tenantId?: string | null) {
+export function useInvoices(locationId?: string | null, tenantId?: string | null, certifiedOnly = false) {
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [loading, setLoading] = useState(true);
+
+  const filterScoped = useCallback(
+    (list: Invoice[]) =>
+      list.filter(i => {
+        const matchLoc = !locationId || !i.location_id || i.location_id === locationId;
+        const matchFne = !certifiedOnly || i.fne_status === 'certified';
+        return matchLoc && matchFne;
+      }),
+    [locationId, certifiedOnly],
+  );
 
   const fetchAll = useCallback(async () => {
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       const cached = await getCachedInvoices<Invoice>();
-      const filtered = locationId ? cached.filter(i => !i.location_id || i.location_id === locationId) : cached;
-      setInvoices(filtered);
+      setInvoices(filterScoped(cached));
       setLoading(false);
       return;
     }
@@ -61,11 +70,11 @@ export function useInvoices(locationId?: string | null, tenantId?: string | null
     try {
       let query = supabase.from('invoices').select('*').order('created_at', { ascending: false }).limit(200);
       if (locationId) query = query.eq('location_id', locationId);
+      if (certifiedOnly) query = query.eq('fne_status', 'certified');
       const { data: invRows, error } = await query;
       if (error) {
         const cached = await getCachedInvoices<Invoice>();
-        const filtered = locationId ? cached.filter(i => !i.location_id || i.location_id === locationId) : cached;
-        setInvoices(filtered);
+        setInvoices(filterScoped(cached));
         setLoading(false);
         return;
       }
@@ -104,33 +113,38 @@ export function useInvoices(locationId?: string | null, tenantId?: string | null
         items: (itemsMap.get(i.id) ?? []).sort((a, b) => a.sort_order - b.sort_order),
         creator: i.created_by ? creatorMap.get(i.created_by) ?? null : null,
       }));
-      setInvoices(enriched);
-      await cacheInvoices(enriched);
+      const scoped = certifiedOnly ? enriched.filter(i => i.fne_status === 'certified') : enriched;
+      setInvoices(scoped);
+      await cacheInvoices(scoped);
     } catch {
       const cached = await getCachedInvoices<Invoice>();
-      const filtered = locationId ? cached.filter(i => !i.location_id || i.location_id === locationId) : cached;
-      setInvoices(filtered);
+      setInvoices(filterScoped(cached));
     }
     setLoading(false);
-  }, [locationId]);
+  }, [locationId, certifiedOnly, filterScoped]);
 
   useEffect(() => { void fetchAll(); }, [fetchAll]);
 
   async function fetchOne(id: string): Promise<Invoice | null> {
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       const localMatch = invoices.find(i => i.id === id);
-      if (localMatch) return localMatch;
+      if (localMatch) return !certifiedOnly || localMatch.fne_status === 'certified' ? localMatch : null;
       const cached = await getCachedInvoices<Invoice>();
-      return cached.find(i => i.id === id) ?? null;
+      const found = cached.find(i => i.id === id) ?? null;
+      return found && (!certifiedOnly || found.fne_status === 'certified') ? found : null;
     }
 
     try {
-      const { data: inv, error } = await supabase.from('invoices').select('*').eq('id', id).maybeSingle();
+      let query = supabase.from('invoices').select('*').eq('id', id);
+      if (certifiedOnly) query = query.eq('fne_status', 'certified');
+      const { data: inv, error } = await query.maybeSingle();
       if (error || !inv) {
         const cached = await getCachedInvoices<Invoice>();
-        return cached.find(i => i.id === id) ?? null;
+        const found = cached.find(i => i.id === id) ?? null;
+        return found && (!certifiedOnly || found.fne_status === 'certified') ? found : null;
       }
       const invoice = inv as Invoice;
+      if (certifiedOnly && invoice.fne_status !== 'certified') return null;
       const { data: items } = await supabase.from('invoice_items').select('*').eq('invoice_id', id).order('sort_order');
       let customer: Customer | undefined;
       if (invoice.customer_id) {
@@ -145,7 +159,8 @@ export function useInvoices(locationId?: string | null, tenantId?: string | null
       return { ...invoice, customer, items: (items ?? []) as InvoiceItem[], creator };
     } catch {
       const cached = await getCachedInvoices<Invoice>();
-      return cached.find(i => i.id === id) ?? null;
+      const found = cached.find(i => i.id === id) ?? null;
+      return found && (!certifiedOnly || found.fne_status === 'certified') ? found : null;
     }
   }
 

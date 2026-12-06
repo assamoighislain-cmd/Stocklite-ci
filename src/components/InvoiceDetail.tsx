@@ -31,6 +31,7 @@ interface InvoiceDetailProps {
   onCreateCreditNote?: (id: string) => Promise<void> | void;
   onReturnInvoiceItems?: (invoiceId: string, returns: { item_id: string; product_id: string | null; quantity: number }[], reason: string) => Promise<void>;
   refetchInvoices?: () => Promise<void> | void;
+  readOnly?: boolean;
 }
 
 function fmtMoney(n: number, currency = 'FCFA') {
@@ -46,7 +47,7 @@ function fmtDate(d: string | null | undefined) {
   return new Date(d).toLocaleDateString('fr-FR', { day: '2-digit', month: 'long', year: 'numeric' });
 }
 
-export function InvoiceDetail({ invoiceId, settings, activeContract, fetchOne, onUpdateStatus, onNavigate, recordPayment, onDelete, onCreateCreditNote, onReturnInvoiceItems, refetchInvoices }: InvoiceDetailProps) {
+export function InvoiceDetail({ invoiceId, settings, activeContract, fetchOne, onUpdateStatus, onNavigate, recordPayment, onDelete, onCreateCreditNote, onReturnInvoiceItems, refetchInvoices, readOnly = false }: InvoiceDetailProps) {
   const [deleting, setDeleting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [invoice, setInvoice] = useState<Invoice | null>(null);
@@ -218,7 +219,7 @@ export function InvoiceDetail({ invoiceId, settings, activeContract, fetchOne, o
   }, [invoice?.fne_token]);
 
   async function handleCertify() {
-    if (!invoice) return;
+    if (!invoice || readOnly) return;
     const invType = invoice.is_credit_note ? 'credit-note' : 'sale';
     const cert = await certify(invoice, invoice.items ?? [], settings, invoice.customer, invType);
     if (cert) {
@@ -228,7 +229,7 @@ export function InvoiceDetail({ invoiceId, settings, activeContract, fetchOne, o
   }
 
   async function markAs(status: import('../types').InvoiceStatus) {
-    if (!invoice) return;
+    if (!invoice || readOnly) return;
     setUpdatingStatus(true);
     await onUpdateStatus(invoice.id, { status });
     await load();
@@ -246,7 +247,7 @@ export function InvoiceDetail({ invoiceId, settings, activeContract, fetchOne, o
 
   async function handlePayment(e: React.FormEvent) {
     e.preventDefault();
-    if (!invoice) return;
+    if (!invoice || readOnly) return;
     const amount = Number(payForm.amount);
     if (!amount || amount <= 0) { setPayError('Montant invalide.'); return; }
     setPaySaving(true); setPayError('');
@@ -293,7 +294,7 @@ export function InvoiceDetail({ invoiceId, settings, activeContract, fetchOne, o
           </div>
         </div>
         <div className="flex gap-2 flex-wrap">
-          {invoice.status === 'brouillon' && (
+          {!readOnly && invoice.status === 'brouillon' && (
             <button
               onClick={() => markAs('envoyee')}
               disabled={updatingStatus}
@@ -302,12 +303,14 @@ export function InvoiceDetail({ invoiceId, settings, activeContract, fetchOne, o
               <Send className="h-4 w-4" /> Convertir en facture
             </button>
           )}
-          <button
-            onClick={() => onNavigate({ page: 'invoice-form', editId: invoice.id })}
-            className="flex items-center gap-2 rounded-lg border border-gray-300 bg-gray-100 px-3.5 py-2 text-sm font-medium text-gray-700 hover:bg-gray-200 transition"
-          >
-            <Pencil className="h-4 w-4" /> Modifier
-          </button>
+          {!readOnly && (
+            <button
+              onClick={() => onNavigate({ page: 'invoice-form', editId: invoice.id })}
+              className="flex items-center gap-2 rounded-lg border border-gray-300 bg-gray-100 px-3.5 py-2 text-sm font-medium text-gray-700 hover:bg-gray-200 transition"
+            >
+              <Pencil className="h-4 w-4" /> Modifier
+            </button>
+          )}
           <button
             onClick={() => {
               setPrintMode('a4');
@@ -358,7 +361,7 @@ export function InvoiceDetail({ invoiceId, settings, activeContract, fetchOne, o
           >
             <Package className="h-3.5 w-3.5" /> Bon de livraison 80mm
           </button>
-          {onDelete && (
+          {!readOnly && onDelete && (
             <button
               onClick={async () => {
                 if (!confirm('Supprimer définitivement cette facture ? Cette action est irréversible.')) return;
@@ -371,7 +374,7 @@ export function InvoiceDetail({ invoiceId, settings, activeContract, fetchOne, o
               <Trash className="h-4 w-4" /> Supprimer
             </button>
           )}
-          {onCreateCreditNote && invoice.status !== 'annulee' && !invoice.is_credit_note && (
+          {!readOnly && onCreateCreditNote && invoice.status !== 'annulee' && !invoice.is_credit_note && (
             <button
               onClick={async () => {
                 const msg = invoice.fne_status === 'certified'
@@ -387,7 +390,7 @@ export function InvoiceDetail({ invoiceId, settings, activeContract, fetchOne, o
               <Ban className="h-4 w-4" /> {cancelling ? 'Annulation…' : 'Annuler (Avoir)'}
             </button>
           )}
-          {onReturnInvoiceItems && invoice.status !== 'annulee' && !invoice.is_credit_note && (invoice.items ?? []).some(i => i.product_id) && (
+          {!readOnly && onReturnInvoiceItems && invoice.status !== 'annulee' && !invoice.is_credit_note && (invoice.items ?? []).some(i => i.product_id) && (
             <button
               onClick={() => setShowReturn(true)}
               className="flex items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2 text-sm font-medium text-amber-700 hover:bg-amber-100 transition"
@@ -441,14 +444,16 @@ export function InvoiceDetail({ invoiceId, settings, activeContract, fetchOne, o
                 <p className="mt-1 text-[10px] text-gray-400">QR de vérification DGI</p>
               </div>
             )}
-            <button
-              onClick={handleCertify}
-              disabled={certifying}
-              className="flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-500 transition disabled:opacity-50"
-            >
-              {certifying ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
-              {certifying ? 'Certification…' : invoice.fne_status === 'certified' ? 'Re-certifier' : 'Certifier FNE'}
-            </button>
+            {!readOnly && (
+              <button
+                onClick={handleCertify}
+                disabled={certifying}
+                className="flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-500 transition disabled:opacity-50"
+              >
+                {certifying ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
+                {certifying ? 'Certification…' : invoice.fne_status === 'certified' ? 'Re-certifier' : 'Certifier FNE'}
+              </button>
+            )}
           </div>
         </div>
         {invoice.fne_status === 'certified' && invoice.fne_warning && (
@@ -478,44 +483,46 @@ export function InvoiceDetail({ invoiceId, settings, activeContract, fetchOne, o
 
           <div className="grid gap-5 p-5 lg:grid-cols-5">
             {/* Form */}
-            <form onSubmit={handlePayment} className="lg:col-span-2 space-y-3">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-gray-500">Montant *</label>
-                  <input type="number" step="any" min="1" required value={payForm.amount}
-                    onChange={e => setPayForm(f => ({ ...f, amount: e.target.value }))}
-                    placeholder="0"
-                    className="w-full rounded-lg border border-gray-300 bg-gray-50 px-3 py-2 text-sm tabular-nums text-gray-800 outline-none focus:border-blue-500 focus:bg-white" />
+            {!readOnly && (
+              <form onSubmit={handlePayment} className="lg:col-span-2 space-y-3">
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-gray-500">Montant *</label>
+                    <input type="number" step="any" min="1" required value={payForm.amount}
+                      onChange={e => setPayForm(f => ({ ...f, amount: e.target.value }))}
+                      placeholder="0"
+                      className="w-full rounded-lg border border-gray-300 bg-gray-50 px-3 py-2 text-sm tabular-nums text-gray-800 outline-none focus:border-blue-500 focus:bg-white" />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-gray-500">Mode</label>
+                    <select value={payForm.method} onChange={e => setPayForm(f => ({ ...f, method: e.target.value as PaymentMethod }))}
+                      className="w-full rounded-lg border border-gray-300 bg-gray-50 px-3 py-2 text-sm text-gray-800 outline-none focus:border-blue-500">
+                      {ALL_PAYMENT_METHODS.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
+                    </select>
+                  </div>
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-gray-500">Mode</label>
-                  <select value={payForm.method} onChange={e => setPayForm(f => ({ ...f, method: e.target.value as PaymentMethod }))}
-                    className="w-full rounded-lg border border-gray-300 bg-gray-50 px-3 py-2 text-sm text-gray-800 outline-none focus:border-blue-500">
-                    {ALL_PAYMENT_METHODS.map(m => <option key={m.value} value={m.value}>{m.label}</option>)}
-                  </select>
+                  <label className="mb-1 block text-xs font-semibold text-gray-500">Date</label>
+                  <input type="date" value={payForm.payment_date} onChange={e => setPayForm(f => ({ ...f, payment_date: e.target.value }))}
+                    className="w-full rounded-lg border border-gray-300 bg-gray-50 px-3 py-2 text-sm text-gray-800 outline-none focus:border-blue-500" />
                 </div>
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-gray-500">Date</label>
-                <input type="date" value={payForm.payment_date} onChange={e => setPayForm(f => ({ ...f, payment_date: e.target.value }))}
-                  className="w-full rounded-lg border border-gray-300 bg-gray-50 px-3 py-2 text-sm text-gray-800 outline-none focus:border-blue-500" />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-gray-500">Notes</label>
-                <input type="text" value={payForm.notes} onChange={e => setPayForm(f => ({ ...f, notes: e.target.value }))}
-                  placeholder="Référence, commentaire…"
-                  className="w-full rounded-lg border border-gray-300 bg-gray-50 px-3 py-2 text-sm text-gray-800 outline-none focus:border-blue-500 focus:bg-white" />
-              </div>
-              {payError && <p className="text-xs text-red-500">{payError}</p>}
-              <button type="submit" disabled={paySaving || !payForm.amount}
-                className="flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-500 disabled:opacity-50">
-                <Plus className="h-4 w-4" />
-                {paySaving ? 'Enregistrement…' : 'Enregistrer le règlement'}
-              </button>
-            </form>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-gray-500">Notes</label>
+                  <input type="text" value={payForm.notes} onChange={e => setPayForm(f => ({ ...f, notes: e.target.value }))}
+                    placeholder="Référence, commentaire…"
+                    className="w-full rounded-lg border border-gray-300 bg-gray-50 px-3 py-2 text-sm text-gray-800 outline-none focus:border-blue-500 focus:bg-white" />
+                </div>
+                {payError && <p className="text-xs text-red-500">{payError}</p>}
+                <button type="submit" disabled={paySaving || !payForm.amount}
+                  className="flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-500 disabled:opacity-50">
+                  <Plus className="h-4 w-4" />
+                  {paySaving ? 'Enregistrement…' : 'Enregistrer le règlement'}
+                </button>
+              </form>
+            )}
 
             {/* List */}
-            <div className="lg:col-span-3">
+            <div className={readOnly ? 'lg:col-span-5' : 'lg:col-span-3'}>
               {payments.length === 0 ? (
                 <div className="flex h-full items-center justify-center text-sm text-gray-400">
                   Aucun règlement enregistré pour cette facture.
@@ -529,7 +536,7 @@ export function InvoiceDetail({ invoiceId, settings, activeContract, fetchOne, o
                         <th className="px-3 py-2 text-left text-xs font-semibold uppercase tracking-wider text-gray-400">Mode</th>
                         <th className="px-3 py-2 text-left text-xs font-semibold uppercase tracking-wider text-gray-400">Notes</th>
                         <th className="px-3 py-2 text-right text-xs font-semibold uppercase tracking-wider text-gray-400">Montant</th>
-                        <th className="px-3 py-2" />
+                        {!readOnly && <th className="px-3 py-2" />}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-100">
@@ -539,27 +546,29 @@ export function InvoiceDetail({ invoiceId, settings, activeContract, fetchOne, o
                           <td className="px-3 py-2.5 text-sm text-gray-600">{METHOD_LABELS[p.method] ?? p.method}</td>
                           <td className="px-3 py-2.5 text-sm text-gray-500 max-w-[160px] truncate">{p.notes || '—'}</td>
                           <td className="px-3 py-2.5 text-right tabular-nums font-semibold text-sm text-emerald-600">+{fmtMoney(Number(p.amount), cur)}</td>
-                          <td className="px-3 py-2.5 text-right">
-                            <button
-                              onClick={async () => {
-                                if (!confirm('Supprimer ce règlement ?')) return;
-                                await supabase.from('payments').delete().eq('id', p.id);
-                                if (invoice) {
-                                  const remaining = payments.filter(x => x.id !== p.id).reduce((s, x) => s + Number(x.amount), 0);
-                                  const total = Number(invoice.total);
-                                  const newPaid = Math.min(total, remaining);
-                                  const newBal = Math.round((total - newPaid) * 100) / 100;
-                                  const newStatus = newPaid >= total ? 'payee' : (newPaid > 0 ? 'partielle' : 'envoyee');
-                                  const patch = { amount_paid: newPaid, balance_due: newBal, status: newStatus, updated_at: new Date().toISOString() };
-                                  await supabase.from('invoices').update(patch).eq('id', invoice.id);
-                                }
-                                await load();
-                              }}
-                              className="rounded p-1 text-gray-300 opacity-0 transition group-hover:opacity-100 hover:bg-red-50 hover:text-red-500"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </td>
+                          {!readOnly && (
+                            <td className="px-3 py-2.5 text-right">
+                              <button
+                                onClick={async () => {
+                                  if (!confirm('Supprimer ce règlement ?')) return;
+                                  await supabase.from('payments').delete().eq('id', p.id);
+                                  if (invoice) {
+                                    const remaining = payments.filter(x => x.id !== p.id).reduce((s, x) => s + Number(x.amount), 0);
+                                    const total = Number(invoice.total);
+                                    const newPaid = Math.min(total, remaining);
+                                    const newBal = Math.round((total - newPaid) * 100) / 100;
+                                    const newStatus = newPaid >= total ? 'payee' : (newPaid > 0 ? 'partielle' : 'envoyee');
+                                    const patch = { amount_paid: newPaid, balance_due: newBal, status: newStatus, updated_at: new Date().toISOString() };
+                                    await supabase.from('invoices').update(patch).eq('id', invoice.id);
+                                  }
+                                  await load();
+                                }}
+                                className="rounded p-1 text-gray-300 opacity-0 transition group-hover:opacity-100 hover:bg-red-50 hover:text-red-500"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </td>
+                          )}
                         </tr>
                       ))}
                     </tbody>
@@ -567,7 +576,7 @@ export function InvoiceDetail({ invoiceId, settings, activeContract, fetchOne, o
                       <tr className="border-t-2 border-gray-200 bg-gray-50">
                         <td colSpan={3} className="px-3 py-2.5 text-xs font-bold uppercase tracking-wider text-gray-500">Total réglé</td>
                         <td className="px-3 py-2.5 text-right tabular-nums text-sm font-bold text-emerald-600">{fmtMoney(payments.reduce((s, p) => s + Number(p.amount), 0), cur)}</td>
-                        <td />
+                        {!readOnly && <td />}
                       </tr>
                     </tfoot>
                   </table>
@@ -1442,7 +1451,7 @@ export function InvoiceDetail({ invoiceId, settings, activeContract, fetchOne, o
         </div>
       </div>
 
-      {showReturn && invoice && onReturnInvoiceItems && (
+      {!readOnly && showReturn && invoice && onReturnInvoiceItems && (
         <ReturnItemsModal
           title={`Retour en stock — ${invoice.invoice_number}`}
           items={(invoice.items ?? []).map(i => ({ id: i.id, product_id: i.product_id, description: i.description, quantity: i.quantity, unit_price: i.unit_price }))}

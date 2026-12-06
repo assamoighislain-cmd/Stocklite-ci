@@ -20,6 +20,8 @@ interface InvoicesPageProps {
   }) => Promise<unknown>;
   refetchInvoices: () => Promise<void> | void;
   currency?: string;
+  readOnly?: boolean;
+  certifiedOnly?: boolean;
 }
 
 const STATUSES: InvoiceStatus[] = ['brouillon', 'envoyee', 'payee', 'partielle', 'annulee'];
@@ -32,11 +34,11 @@ function fmt(n: number, currency = 'FCFA') {
   }
 }
 
-export function InvoicesPage({ invoices, onNavigate, recordPayment, refetchInvoices, currency }: InvoicesPageProps) {
+export function InvoicesPage({ invoices, onNavigate, recordPayment, refetchInvoices, currency, readOnly = false, certifiedOnly = false }: InvoicesPageProps) {
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<InvoiceStatus | 'all'>('all');
   const [creatorFilter, setCreatorFilter] = useState<string>('all');
-  const [periodPreset, setPeriodPreset] = useState<'all' | 'today' | 'week' | 'month' | 'year' | 'custom'>('today');
+  const [periodPreset, setPeriodPreset] = useState<'all' | 'today' | 'week' | 'month' | 'year' | 'custom'>(certifiedOnly ? 'all' : 'today');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
 
@@ -67,22 +69,29 @@ export function InvoicesPage({ invoices, onNavigate, recordPayment, refetchInvoi
 
   const activeRange = periodPreset === 'custom' ? { from: dateFrom, to: dateTo } : presetRange(periodPreset);
 
+  const visibleInvoices = useMemo(
+    () => (certifiedOnly ? invoices.filter(inv => inv.fne_status === 'certified') : invoices),
+    [invoices, certifiedOnly],
+  );
+
   const creators = useMemo(() => {
     const map = new Map<string, string>();
-    for (const inv of invoices) {
+    for (const inv of visibleInvoices) {
       if (inv.created_by && inv.creator?.full_name) {
         map.set(inv.created_by, inv.creator.full_name);
       }
     }
     return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
-  }, [invoices]);
+  }, [visibleInvoices]);
 
-  const filtered = invoices.filter(inv => {
+  const filtered = visibleInvoices.filter(inv => {
     const matchStatus = statusFilter === 'all' || inv.status === statusFilter;
     const matchCreator = creatorFilter === 'all' || inv.created_by === creatorFilter;
+    const q = query.toLowerCase();
     const matchQuery =
-      inv.invoice_number.toLowerCase().includes(query.toLowerCase()) ||
-      (inv.customer?.name ?? '').toLowerCase().includes(query.toLowerCase());
+      inv.invoice_number.toLowerCase().includes(q) ||
+      (inv.customer?.name ?? '').toLowerCase().includes(q) ||
+      (inv.fne_reference ?? '').toLowerCase().includes(q);
     const invDate = inv.date.slice(0, 10);
     const matchFrom = !activeRange.from || invDate >= activeRange.from;
     const matchTo = !activeRange.to || invDate <= activeRange.to;
@@ -129,17 +138,30 @@ export function InvoicesPage({ invoices, onNavigate, recordPayment, refetchInvoi
 
   return (
     <div className="space-y-5">
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-3 flex-wrap">
         <div>
-          <h1 className="text-lg font-bold text-gray-900">Factures</h1>
-          <p className="text-sm text-gray-400">{invoices.length} facture{invoices.length > 1 ? 's' : ''}</p>
+          <div className="flex items-center gap-2 flex-wrap">
+            <h1 className="text-lg font-bold text-gray-900">
+              {certifiedOnly ? 'Factures FNE certifiées' : 'Factures'}
+            </h1>
+            {certifiedOnly && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">
+                <ShieldCheck className="h-3.5 w-3.5" /> Consultation seule
+              </span>
+            )}
+          </div>
+          <p className="text-sm text-gray-400">
+            {visibleInvoices.length} facture{visibleInvoices.length > 1 ? 's' : ''}{certifiedOnly ? ' certifiée' + (visibleInvoices.length > 1 ? 's' : '') : ''}
+          </p>
         </div>
-        <button
-          onClick={() => onNavigate({ page: 'invoice-form' })}
-          className="flex items-center gap-2 rounded-lg bg-blue-600 px-3.5 py-2 text-sm font-semibold text-white hover:bg-blue-500 transition active:scale-95"
-        >
-          <PlusCircle className="h-4 w-4" /> Nouvelle facture
-        </button>
+        {!readOnly && (
+          <button
+            onClick={() => onNavigate({ page: 'invoice-form' })}
+            className="flex items-center gap-2 rounded-lg bg-blue-600 px-3.5 py-2 text-sm font-semibold text-white hover:bg-blue-500 transition active:scale-95"
+          >
+            <PlusCircle className="h-4 w-4" /> Nouvelle facture
+          </button>
+        )}
       </div>
 
       {/* Filters */}
@@ -149,7 +171,7 @@ export function InvoicesPage({ invoices, onNavigate, recordPayment, refetchInvoi
           <input
             value={query}
             onChange={e => setQuery(e.target.value)}
-            placeholder="Numéro, client…"
+            placeholder={certifiedOnly ? 'Numéro, réf. FNE, client…' : 'Numéro, client…'}
             className="w-full rounded-lg border border-gray-300 bg-gray-100 py-2 pl-9 pr-4 text-sm text-gray-800 placeholder-gray-400 outline-none focus:border-blue-500"
           />
         </div>
@@ -236,7 +258,11 @@ export function InvoicesPage({ invoices, onNavigate, recordPayment, refetchInvoi
       <div className="overflow-hidden rounded-xl border border-gray-200">
         {filtered.length === 0 ? (
           <div className="py-14 text-center text-sm text-gray-400">
-            {query || statusFilter !== 'all' || periodPreset !== 'all' ? 'Aucune facture correspondante.' : 'Aucune facture. Créez votre première facture.'}
+            {query || statusFilter !== 'all' || periodPreset !== 'all'
+              ? 'Aucune facture correspondante.'
+              : certifiedOnly
+                ? 'Aucune facture FNE certifiée disponible.'
+                : 'Aucune facture. Créez votre première facture.'}
           </div>
         ) : (
           <>
@@ -268,9 +294,14 @@ export function InvoicesPage({ invoices, onNavigate, recordPayment, refetchInvoi
                         </td>
                         <td className="px-4 py-3">
                           {inv.fne_status === 'certified' ? (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700" title={`Certifiée — Réf. ${inv.fne_reference ?? ''}`}>
-                              <ShieldCheck className="h-3.5 w-3.5" /> Certifiée
-                            </span>
+                            <div className="flex flex-col items-start gap-0.5">
+                              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700" title={`Certifiée — Réf. ${inv.fne_reference ?? ''}`}>
+                                <ShieldCheck className="h-3.5 w-3.5" /> Certifiée
+                              </span>
+                              {inv.fne_reference && (
+                                <span className="font-mono text-[10px] text-gray-500">{inv.fne_reference}</span>
+                              )}
+                            </div>
                           ) : inv.fne_status === 'error' ? (
                             <span className="inline-flex items-center gap-1 rounded-full bg-red-50 px-2 py-0.5 text-xs font-medium text-red-600" title={inv.fne_error ?? ''}>
                               <ShieldX className="h-3.5 w-3.5" /> Erreur
@@ -285,8 +316,8 @@ export function InvoicesPage({ invoices, onNavigate, recordPayment, refetchInvoi
                         </td>
                         <td className="px-4 py-3"><StatusBadge status={inv.status} /></td>
                         <td className="px-4 py-3 pr-4">
-                          <div className="flex items-center gap-1 opacity-0 transition group-hover:opacity-100">
-                            {canPay && (
+                          <div className={`flex items-center gap-1 transition ${readOnly ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}`}>
+                            {!readOnly && canPay && (
                               <button
                                 onClick={() => openPayModal(inv)}
                                 className="flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 transition"
@@ -331,7 +362,7 @@ export function InvoicesPage({ invoices, onNavigate, recordPayment, refetchInvoi
       </div>
 
       {/* Quick payment modal */}
-      {payTarget && (
+      {!readOnly && payTarget && (
         <Modal title={`Règlement — ${payTarget.invoice_number}`} onClose={() => setPayTarget(null)}>
           <form onSubmit={submitPayment} className="space-y-4 p-5">
             <div className="rounded-lg bg-gray-50 p-3 text-sm">

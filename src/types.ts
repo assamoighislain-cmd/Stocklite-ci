@@ -1,4 +1,4 @@
-export type UserRole = 'super_admin' | 'admin' | 'caissier' | 'gerant' | 'commercial' | 'controleur' | 'client';
+export type UserRole = 'super_admin' | 'admin' | 'caissier' | 'gerant' | 'commercial' | 'controleur' | 'auditeur_fne' | 'client';
 export type UserStatus = 'pending' | 'active' | 'suspended';
 
 export interface SalesLocation {
@@ -34,6 +34,7 @@ export const ROLE_LABELS: Record<UserRole, string> = {
   gerant: 'Gérant',
   commercial: 'Commercial',
   controleur: 'Contrôleur de caisse',
+  auditeur_fne: 'Auditeur FNE',
   client: 'Client (Portail)',
 };
 

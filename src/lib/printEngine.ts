@@ -400,42 +400,52 @@ export function printDocument(bodyHtml: string, opts: PrintOptions = {}): void {
  * pure-white print output and synchronous user gesture activation.
  */
 export function printInIframe(html: string): void {
-  // Clean up any previous print container before starting a new print job
-  if (activePrintCleanup) {
-    activePrintCleanup();
-  }
+  void printInIframeAsync(html);
+}
 
-  const parsed = new DOMParser().parseFromString(html, 'text/html');
-  const docTitle = parsed.title?.trim() || '';
-  const rawCss = Array.from(parsed.querySelectorAll('style'))
-    .map(el => el.textContent ?? '')
-    .join('\n');
+/**
+ * Same as `printInIframe`, but returns a Promise that resolves once the browser
+ * print job completes (`afterprint`), allowing sequential dispatch of multiple
+ * 80mm station tickets to their respective printers.
+ */
+export function printInIframeAsync(html: string): Promise<void> {
+  return new Promise<void>(resolve => {
+    // Clean up any previous print container before starting a new print job
+    if (activePrintCleanup) {
+      activePrintCleanup();
+    }
 
-  const isReceipt = /80mm/i.test(rawCss) || Boolean(parsed.querySelector('.doc-page.receipt'));
+    const parsed = new DOMParser().parseFromString(html, 'text/html');
+    const docTitle = parsed.title?.trim() || '';
+    const rawCss = Array.from(parsed.querySelectorAll('style'))
+      .map(el => el.textContent ?? '')
+      .join('\n');
 
-  // Remove style, script, and screen-only controls from body before cloning into print root
-  parsed.body.querySelectorAll('style, script, .doc-screen-only').forEach(el => el.remove());
-  const bodyHtml = parsed.body.innerHTML;
+    const isReceipt = /80mm/i.test(rawCss) || Boolean(parsed.querySelector('.doc-page.receipt'));
 
-  // Prepare print-only CSS: drop comments & @media screen, unwrap @media print, extract @page
-  let cleanedCss = rawCss.replace(/\/\*[\s\S]*?\*\//g, '');
-  cleanedCss = processAtRuleBlocks(cleanedCss, /@media\s+screen\b[^{]*/gi, 'strip').css;
-  cleanedCss = processAtRuleBlocks(cleanedCss, /@media\s+print\b[^{]*/gi, 'unwrap').css;
-  const pageExtraction = processAtRuleBlocks(cleanedCss, /@page\b[^{]*/gi, 'extract');
-  cleanedCss = pageExtraction.css;
+    // Remove style, script, and screen-only controls from body before cloning into print root
+    parsed.body.querySelectorAll('style, script, .doc-screen-only').forEach(el => el.remove());
+    const bodyHtml = parsed.body.innerHTML;
 
-  const pageRule =
-    pageExtraction.extracted.length > 0
-      ? pageExtraction.extracted[pageExtraction.extracted.length - 1]
-      : isReceipt
-        ? '@page { size: 80mm auto; margin: 0; }'
-        : '@page { size: A4; margin: 14mm 12mm 16mm 12mm; }';
+    // Prepare print-only CSS: drop comments & @media screen, unwrap @media print, extract @page
+    let cleanedCss = rawCss.replace(/\/\*[\s\S]*?\*\//g, '');
+    cleanedCss = processAtRuleBlocks(cleanedCss, /@media\s+screen\b[^{]*/gi, 'strip').css;
+    cleanedCss = processAtRuleBlocks(cleanedCss, /@media\s+print\b[^{]*/gi, 'unwrap').css;
+    const pageExtraction = processAtRuleBlocks(cleanedCss, /@page\b[^{]*/gi, 'extract');
+    cleanedCss = pageExtraction.css;
 
-  const scopedDocCss = scopePrintCss(cleanedCss, `#${DIRECT_PRINT_ROOT_ID}`);
+    const pageRule =
+      pageExtraction.extracted.length > 0
+        ? pageExtraction.extracted[pageExtraction.extracted.length - 1]
+        : isReceipt
+          ? '@page { size: 80mm auto; margin: 0; }'
+          : '@page { size: A4; margin: 14mm 12mm 16mm 12mm; }';
 
-  const styleEl = document.createElement('style');
-  styleEl.id = DIRECT_PRINT_STYLE_ID;
-  styleEl.textContent = `
+    const scopedDocCss = scopePrintCss(cleanedCss, `#${DIRECT_PRINT_ROOT_ID}`);
+
+    const styleEl = document.createElement('style');
+    styleEl.id = DIRECT_PRINT_STYLE_ID;
+    styleEl.textContent = `
 #${DIRECT_PRINT_ROOT_ID} {
   display: none !important;
 }
@@ -463,9 +473,9 @@ ${scopedDocCss}
     visibility: visible !important;
     position: static !important;
     width: ${isReceipt ? '80mm' : '100%'} !important;
-    max-width: none !important;
+    max-width: ${isReceipt ? '80mm' : 'none'} !important;
     margin: 0 !important;
-    padding: ${isReceipt ? '3mm 4mm 6mm' : '0'} !important;
+    padding: ${isReceipt ? '2mm 3mm 5mm' : '0'} !important;
     background: #ffffff !important;
     box-sizing: border-box !important;
   }
@@ -478,76 +488,110 @@ ${scopedDocCss}
 }
 `;
 
-  const rootEl = document.createElement('div');
-  rootEl.id = DIRECT_PRINT_ROOT_ID;
-  rootEl.setAttribute('aria-hidden', 'true');
-  rootEl.innerHTML = bodyHtml;
+    const rootEl = document.createElement('div');
+    rootEl.id = DIRECT_PRINT_ROOT_ID;
+    rootEl.setAttribute('aria-hidden', 'true');
+    rootEl.innerHTML = bodyHtml;
 
-  const previousTitle = document.title;
-  document.head.appendChild(styleEl);
-  document.body.appendChild(rootEl);
-  if (docTitle) {
-    document.title = docTitle;
-  }
-
-  let cleaned = false;
-  let fallbackTimer: number | null = null;
-
-  const cleanup = () => {
-    if (cleaned) return;
-    cleaned = true;
-    if (fallbackTimer !== null) {
-      window.clearTimeout(fallbackTimer);
-      fallbackTimer = null;
+    const previousTitle = document.title;
+    document.head.appendChild(styleEl);
+    document.body.appendChild(rootEl);
+    if (docTitle) {
+      document.title = docTitle;
     }
-    window.removeEventListener('afterprint', cleanup);
-    styleEl.remove();
-    rootEl.remove();
-    if (docTitle && document.title === docTitle) {
-      document.title = previousTitle;
-    }
-    if (activePrintCleanup === cleanup) {
-      activePrintCleanup = null;
-    }
-  };
 
-  activePrintCleanup = cleanup;
-  window.addEventListener('afterprint', cleanup, { once: true });
+    let cleaned = false;
+    let resolved = false;
+    let fallbackTimer: number | null = null;
 
-  const executePrint = () => {
-    // Force style/layout flush before invoking the native browser print dialog
-    void rootEl.offsetHeight;
-    try {
-      window.focus();
-      window.print();
-    } catch {
-      /* ignore */
-    }
-    // Generous fallback cleanup in case afterprint does not fire
-    fallbackTimer = window.setTimeout(cleanup, 60000);
-  };
+    const finish = (delayMs = 0) => {
+      if (resolved) return;
+      resolved = true;
+      if (delayMs > 0) {
+        window.setTimeout(resolve, delayMs);
+      } else {
+        resolve();
+      }
+    };
 
-  const pendingImages = Array.from(rootEl.querySelectorAll('img')).filter(img => !img.complete);
-  if (pendingImages.length === 0) {
-    executePrint();
-  } else {
-    let triggered = false;
-    const triggerOnce = () => {
-      if (triggered) return;
-      triggered = true;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      if (fallbackTimer !== null) {
+        window.clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+      }
+      window.removeEventListener('afterprint', onAfterPrint);
+      styleEl.remove();
+      rootEl.remove();
+      if (docTitle && document.title === docTitle) {
+        document.title = previousTitle;
+      }
+      if (activePrintCleanup === cleanup) {
+        activePrintCleanup = null;
+      }
+      finish(0);
+    };
+
+    const onAfterPrint = () => {
+      if (!cleaned) {
+        cleaned = true;
+        if (fallbackTimer !== null) {
+          window.clearTimeout(fallbackTimer);
+          fallbackTimer = null;
+        }
+        window.removeEventListener('afterprint', onAfterPrint);
+        styleEl.remove();
+        rootEl.remove();
+        if (docTitle && document.title === docTitle) {
+          document.title = previousTitle;
+        }
+        if (activePrintCleanup === cleanup) {
+          activePrintCleanup = null;
+        }
+      }
+      finish(250);
+    };
+
+    activePrintCleanup = cleanup;
+    window.addEventListener('afterprint', onAfterPrint, { once: true });
+
+    const executePrint = () => {
+      // Force style/layout flush before invoking the native browser print dialog
+      void rootEl.offsetHeight;
+      try {
+        window.focus();
+        window.print();
+      } catch {
+        cleanup();
+        return;
+      }
+      // Generous fallback cleanup in case afterprint does not fire
+      fallbackTimer = window.setTimeout(cleanup, 60000);
+    };
+
+    const pendingImages = Array.from(rootEl.querySelectorAll('img')).filter(img => !img.complete);
+    if (pendingImages.length === 0) {
       executePrint();
-    };
-    let remaining = pendingImages.length;
-    const onDone = () => {
-      remaining--;
-      if (remaining <= 0) triggerOnce();
-    };
-    for (const img of pendingImages) {
-      img.addEventListener('load', onDone, { once: true });
-      img.addEventListener('error', onDone, { once: true });
+    } else {
+      let triggered = false;
+      const triggerOnce = () => {
+        if (triggered) return;
+        triggered = true;
+        executePrint();
+      };
+      let remaining = pendingImages.length;
+      const onDone = () => {
+        remaining--;
+        if (remaining <= 0) triggerOnce();
+      };
+      for (const img of pendingImages) {
+        img.addEventListener('load', onDone, { once: true });
+        img.addEventListener('error', onDone, { once: true });
+      }
+      window.setTimeout(triggerOnce, 400);
     }
-    window.setTimeout(triggerOnce, 400);
-  }
+  });
 }
 
 /**

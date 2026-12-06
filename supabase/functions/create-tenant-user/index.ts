@@ -69,8 +69,17 @@ Deno.serve(async (req: Request) => {
 
     const { email, password, full_name, role, tenant_id, customer_id, location_id } = await req.json();
 
+    const ALLOWED_ROLES = new Set(["admin", "caissier", "gerant", "commercial", "controleur", "auditeur_fne", "client"]);
+
     if (!email || !password || !role) {
       return new Response(JSON.stringify({ error: "Champs requis: email, password, role" }), {
+        status: 400,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    if (typeof role !== "string" || !ALLOWED_ROLES.has(role)) {
+      return new Response(JSON.stringify({ error: "Rôle utilisateur invalide." }), {
         status: 400,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });

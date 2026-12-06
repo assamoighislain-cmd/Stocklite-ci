@@ -1,12 +1,34 @@
-import { useMemo, useState } from 'react';
-import { Printer, CheckCircle2, X, AlertCircle, Layers, Loader2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Printer,
+  CheckCircle2,
+  X,
+  AlertCircle,
+  Layers,
+  Loader2,
+  Settings2,
+  RefreshCw,
+  Zap,
+} from 'lucide-react';
 import type { CompanySettings, Order, OrderItem, Product, ProductFamily } from '../types';
 import {
+  dispatchAllKitchenTickets,
+  dispatchKitchenTicketToPrinter,
   groupOrderItemsByPrinter,
-  printAllKitchenTickets,
-  printKitchenTicketForPrinter,
+  type DispatchChannel,
   type RoutedOrderItem,
+  type StationDispatchInput,
 } from '../lib/orderKitchenPrint';
+import {
+  connectQzTray,
+  getDirectPrintConfig,
+  getOsDefaultPrinter,
+  listOsPrinters,
+  printTestTicket80mm,
+  resolveTargetOsPrinter,
+  saveDirectPrintConfig,
+  type DirectPrintConfig,
+} from '../lib/directPrint';
 
 interface KitchenDispatchModalProps {
   order: Order;
@@ -21,6 +43,11 @@ interface KitchenDispatchModalProps {
   reprintAll?: boolean;
 }
 
+interface SentRecord {
+  targetPrinter: string;
+  channel: DispatchChannel;
+}
+
 export function KitchenDispatchModal({
   order,
   itemsToPrint,
@@ -31,8 +58,49 @@ export function KitchenDispatchModal({
   onClose,
   reprintAll = false,
 }: KitchenDispatchModalProps) {
-  const [sentKeys, setSentKeys] = useState<Record<string, boolean>>({});
+  const [sentMap, setSentMap] = useState<Record<string, SentRecord>>({});
+  const [stationErrors, setStationErrors] = useState<Record<string, string>>({});
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [activeProgress, setActiveProgress] = useState<{
+    stationName: string;
+    index: number;
+    total: number;
+  } | null>(null);
+
+  // Direct 80mm printer bridge state (QZ Tray or optional local HTTP bridge)
+  const [directConfig, setDirectConfig] = useState<DirectPrintConfig>(() => getDirectPrintConfig());
+  const [qzConnected, setQzConnected] = useState(false);
+  const [probingQz, setProbingQz] = useState(false);
+  const [osPrinters, setOsPrinters] = useState<string[]>([]);
+  const [osDefaultPrinter, setOsDefaultPrinter] = useState<string | null>(null);
+  const [showConfig, setShowConfig] = useState(false);
+  const [testingPrinter, setTestingPrinter] = useState<string | null>(null);
+  const [testNotice, setTestNotice] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const probePrinters = useCallback(async (timeoutMs = 1500) => {
+    setProbingQz(true);
+    try {
+      const ok = await connectQzTray(timeoutMs);
+      setQzConnected(ok);
+      if (ok) {
+        const [printers, defPrinter] = await Promise.all([
+          listOsPrinters(),
+          getOsDefaultPrinter(),
+        ]);
+        setOsPrinters(printers);
+        setOsDefaultPrinter(defPrinter);
+      } else {
+        setOsPrinters([]);
+        setOsDefaultPrinter(null);
+      }
+    } finally {
+      setProbingQz(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void probePrinters(1200);
+  }, [probePrinters]);
 
   const allItems = order.items ?? [];
   const previouslyPrintedCount = useMemo(
@@ -52,52 +120,141 @@ export function KitchenDispatchModal({
   );
 
   const pendingGroups = useMemo(
-    () => routing.groups.filter(g => !sentKeys[g.printerName]),
-    [routing.groups, sentKeys],
+    () => routing.groups.filter(g => !sentMap[g.printerName]),
+    [routing.groups, sentMap],
   );
 
-  const unassignedSent = Boolean(sentKeys['__default']);
+  const unassignedSent = Boolean(sentMap['__default']);
   const totalStations = routing.groups.length + (routing.unassigned.length > 0 ? 1 : 0);
   const remainingStations =
     pendingGroups.length + (routing.unassigned.length > 0 && !unassignedSent ? 1 : 0);
 
-  async function handlePrintSingleStation(printerName: string, items: RoutedOrderItem[], key: string) {
+  const directModeActive = qzConnected || Boolean(directConfig.bridgeUrl);
+
+  function updateDirectConfig(updater: (prev: DirectPrintConfig) => DirectPrintConfig) {
+    setDirectConfig(prev => saveDirectPrintConfig(updater(prev)));
+  }
+
+  function getResolvedPrinterLabel(stationKey: string, stationName: string): string | null {
+    if (directConfig.bridgeUrl) {
+      if (stationKey === '__default') {
+        return directConfig.defaultPrinter || stationName;
+      }
+      return directConfig.printerMap[stationKey] || directConfig.printerMap[stationName] || stationName;
+    }
+    if (!qzConnected) return null;
+    return resolveTargetOsPrinter(
+      stationKey,
+      stationName,
+      osPrinters,
+      directConfig,
+      osDefaultPrinter,
+    );
+  }
+
+  async function handlePrintSingleStation(
+    printerName: string,
+    items: RoutedOrderItem[],
+    key: string,
+    forceBrowser = false,
+  ) {
     setBusyKey(key);
+    setStationErrors(prev => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
     try {
-      printKitchenTicketForPrinter(order, settings, printerName, items, isComplement);
+      const outcome = await dispatchKitchenTicketToPrinter(
+        order,
+        settings,
+        { key, printerName, items },
+        isComplement,
+        {
+          config: directConfig,
+          qzAvailable: qzConnected,
+          osPrinters,
+          osDefaultPrinter,
+          forceBrowser,
+        },
+      );
       if (onMarkItemsPrinted && !reprintAll) {
         const ids = items.map(r => r.item.id).filter(Boolean);
         if (ids.length > 0) await onMarkItemsPrinted(ids);
       }
-      setSentKeys(prev => ({ ...prev, [key]: true }));
+      setSentMap(prev => ({
+        ...prev,
+        [key]: { targetPrinter: outcome.targetPrinter, channel: outcome.channel },
+      }));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Échec de l’envoi vers l’imprimante.';
+      setStationErrors(prev => ({ ...prev, [key]: msg }));
     } finally {
       setBusyKey(null);
     }
   }
 
   async function handlePrintAllPending() {
-    const batch: { printerName: string; items: RoutedOrderItem[]; key: string }[] = [
-      ...pendingGroups.map(g => ({ printerName: g.printerName, items: g.items, key: g.printerName })),
+    const batch: StationDispatchInput[] = [
+      ...pendingGroups.map(g => ({
+        key: g.printerName,
+        printerName: g.printerName,
+        items: g.items,
+      })),
       ...(routing.unassigned.length > 0 && !unassignedSent
-        ? [{ printerName: 'COMMANDE (PAR DÉFAUT)', items: routing.unassigned, key: '__default' }]
+        ? [{ key: '__default', printerName: 'COMMANDE (PAR DÉFAUT)', items: routing.unassigned }]
         : []),
     ];
     if (batch.length === 0) return;
 
     setBusyKey('__all');
+    setStationErrors({});
     try {
-      printAllKitchenTickets(order, settings, batch, isComplement);
-      if (onMarkItemsPrinted && !reprintAll) {
-        const allIds = batch.flatMap(b => b.items.map(r => r.item.id)).filter(Boolean);
-        if (allIds.length > 0) await onMarkItemsPrinted(allIds);
-      }
-      setSentKeys(prev => {
-        const next = { ...prev };
-        for (const b of batch) next[b.key] = true;
-        return next;
+      await dispatchAllKitchenTickets(order, settings, batch, isComplement, {
+        ctx: {
+          config: directConfig,
+          qzAvailable: qzConnected,
+          osPrinters,
+          osDefaultPrinter,
+        },
+        onStationStart: (station, index, total) => {
+          setActiveProgress({ stationName: station.printerName, index: index + 1, total });
+        },
+        onStationDone: async (outcome, station) => {
+          if (onMarkItemsPrinted && !reprintAll) {
+            const ids = station.items.map(r => r.item.id).filter(Boolean);
+            if (ids.length > 0) await onMarkItemsPrinted(ids);
+          }
+          setSentMap(prev => ({
+            ...prev,
+            [station.key]: { targetPrinter: outcome.targetPrinter, channel: outcome.channel },
+          }));
+        },
+        onStationError: (station, error) => {
+          setStationErrors(prev => ({ ...prev, [station.key]: error.message }));
+        },
       });
     } finally {
+      setActiveProgress(null);
       setBusyKey(null);
+    }
+  }
+
+  async function handleTestPrinter(osPrinterName: string) {
+    if (!osPrinterName) return;
+    setTestingPrinter(osPrinterName);
+    setTestNotice(null);
+    try {
+      await printTestTicket80mm(osPrinterName, directConfig);
+      setTestNotice({ ok: true, text: `Ticket test 80mm envoyé vers « ${osPrinterName} ».` });
+    } catch (err) {
+      setTestNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Impossible d’imprimer le ticket test.',
+      });
+    } finally {
+      setTestingPrinter(null);
     }
   }
 
@@ -114,6 +271,9 @@ export function KitchenDispatchModal({
               <span className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-mono text-xs font-semibold text-slate-700">
                 {order.order_number}
               </span>
+              <span className="rounded border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+                80mm
+              </span>
               {isComplement && (
                 <span className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
                   Complément (+ ajout)
@@ -125,18 +285,223 @@ export function KitchenDispatchModal({
               {routing.totalNewItems} nouvel{routing.totalNewItems > 1 ? 's' : ''} article{routing.totalNewItems > 1 ? 's' : ''} ({routing.totalNewQty} qté) à envoyer
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition"
-            title="Fermer"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowConfig(v => !v)}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
+                showConfig
+                  ? 'border-blue-300 bg-blue-50 text-blue-700'
+                  : directModeActive
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+              }`}
+              title="Configurer le routage direct vers les imprimantes 80mm"
+            >
+              {directModeActive ? (
+                <Zap className="h-3.5 w-3.5" />
+              ) : (
+                <Settings2 className="h-3.5 w-3.5" />
+              )}
+              <span>{directModeActive ? 'Direct 80mm' : 'Imprimantes'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition"
+              title="Fermer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
+          {/* Collapsible direct 80mm printer configuration */}
+          {showConfig && (
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="font-bold text-slate-900">
+                    Routage direct vers les imprimantes 80mm
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    {directConfig.bridgeUrl
+                      ? `Pont local configuré (${directConfig.bridgeUrl})`
+                      : qzConnected
+                        ? `QZ Tray connecté · ${osPrinters.length} imprimante${osPrinters.length > 1 ? 's' : ''} détectée${osPrinters.length > 1 ? 's' : ''}`
+                        : 'QZ Tray non détecté — impression 80mm poste par poste via le navigateur.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={probingQz}
+                  onClick={() => void probePrinters(2500)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 transition disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${probingQz ? 'animate-spin' : ''}`} />
+                  Détecter
+                </button>
+              </div>
+
+              {/* Format selector for direct printing */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200/80">
+                <span className="font-semibold text-slate-700">Format d’envoi direct</span>
+                <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => updateDirectConfig(c => ({ ...c, format: 'escpos' }))}
+                    className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
+                      directConfig.format === 'escpos'
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    ESC/POS 80mm (coupe auto)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateDirectConfig(c => ({ ...c, format: 'html' }))}
+                    className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
+                      directConfig.format === 'html'
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    HTML 80mm
+                  </button>
+                </div>
+              </div>
+
+              {/* Station -> OS printer mapping (when QZ Tray detected printers) */}
+              {qzConnected && osPrinters.length > 0 && (
+                <div className="space-y-2 pt-2 border-t border-slate-200/80">
+                  <p className="font-semibold text-slate-700">
+                    Associer chaque poste à son imprimante système
+                  </p>
+                  {routing.groups.map(group => {
+                    const resolved = getResolvedPrinterLabel(group.printerName, group.printerName) ?? '';
+                    const explicit = directConfig.printerMap[group.printerName] ?? '';
+                    return (
+                      <div key={group.printerName} className="flex items-center gap-2">
+                        <span className="w-28 shrink-0 font-bold uppercase text-slate-700 truncate">
+                          {group.printerName}
+                        </span>
+                        <select
+                          value={explicit || resolved}
+                          onChange={e =>
+                            updateDirectConfig(c => ({
+                              ...c,
+                              printerMap: {
+                                ...c.printerMap,
+                                [group.printerName]: e.target.value,
+                              },
+                            }))
+                          }
+                          className="flex-1 min-w-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 outline-none focus:border-blue-500"
+                        >
+                          <option value="">— Choisir une imprimante —</option>
+                          {osPrinters.map(p => (
+                            <option key={p} value={p}>
+                              {p}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={!(explicit || resolved) || testingPrinter !== null}
+                          onClick={() => void handleTestPrinter(explicit || resolved)}
+                          className="shrink-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                        >
+                          {testingPrinter === (explicit || resolved) ? 'Test…' : 'Tester'}
+                        </button>
+                      </div>
+                    );
+                  })}
+
+                  {routing.unassigned.length > 0 && (
+                    <div className="flex items-center gap-2">
+                      <span className="w-28 shrink-0 font-bold uppercase text-slate-700 truncate">
+                        Par défaut
+                      </span>
+                      <select
+                        value={directConfig.defaultPrinter || osDefaultPrinter || ''}
+                        onChange={e =>
+                          updateDirectConfig(c => ({ ...c, defaultPrinter: e.target.value }))
+                        }
+                        className="flex-1 min-w-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 outline-none focus:border-blue-500"
+                      >
+                        <option value="">— Imprimante système par défaut —</option>
+                        {osPrinters.map(p => (
+                          <option key={p} value={p}>
+                            {p}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Optional local HTTP print bridge */}
+              <div className="pt-2 border-t border-slate-200/80 space-y-1">
+                <label className="block font-semibold text-slate-700">
+                  Pont d’impression local HTTP (optionnel)
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="url"
+                    value={directConfig.bridgeUrl}
+                    onChange={e =>
+                      updateDirectConfig(c => ({ ...c, bridgeUrl: e.target.value }))
+                    }
+                    placeholder="http://localhost:9100/print"
+                    className="flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 placeholder-slate-400 outline-none focus:border-blue-500"
+                  />
+                  {directConfig.bridgeUrl && (
+                    <button
+                      type="button"
+                      onClick={() => updateDirectConfig(c => ({ ...c, bridgeUrl: '' }))}
+                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-100"
+                    >
+                      Effacer
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {!directModeActive && (
+                <p className="text-[11px] leading-relaxed text-slate-500">
+                  Pour un envoi direct sans fenêtre vers chaque imprimante 80mm (Bar, Cuisine…), installez et lancez l’agent gratuit <strong>QZ Tray</strong> sur le poste de caisse puis cliquez sur <strong>Détecter</strong>. Sans agent local, chaque bon 80mm est lancé séparément poste par poste.
+                </p>
+              )}
+
+              {testNotice && (
+                <p
+                  className={`rounded-lg px-2.5 py-1.5 text-[11px] font-semibold ${
+                    testNotice.ok
+                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                      : 'bg-red-50 text-red-700 border border-red-200'
+                  }`}
+                >
+                  {testNotice.text}
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* Active sequential progress banner */}
+          {activeProgress && (
+            <div className="flex items-center gap-2.5 rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-xs text-blue-900">
+              <Loader2 className="h-4 w-4 shrink-0 animate-spin text-blue-600" />
+              <span>
+                Envoi <strong>{activeProgress.index}/{activeProgress.total}</strong> vers{' '}
+                <strong className="uppercase">{activeProgress.stationName}</strong> (format 80mm)…
+              </span>
+            </div>
+          )}
+
           {isComplement && (
             <div className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
               <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
@@ -154,26 +519,43 @@ export function KitchenDispatchModal({
             <div className="space-y-3">
               {/* Linked printer groups (Bar, Cuisine, Pâtisserie, etc.) */}
               {routing.groups.map(group => {
-                const isSent = Boolean(sentKeys[group.printerName]);
-                const isBusy = busyKey === group.printerName || busyKey === '__all';
+                const sentInfo = sentMap[group.printerName];
+                const isSent = Boolean(sentInfo);
+                const isBusy =
+                  busyKey === group.printerName ||
+                  (busyKey === '__all' && activeProgress?.stationName === group.printerName);
+                const resolvedTarget = getResolvedPrinterLabel(group.printerName, group.printerName);
+                const stationErr = stationErrors[group.printerName];
+
                 return (
                   <div
                     key={group.printerName}
                     className={`rounded-xl border p-4 transition ${
-                      isSent ? 'border-emerald-200 bg-emerald-50/40' : 'border-slate-200 bg-white'
+                      isSent
+                        ? 'border-emerald-200 bg-emerald-50/40'
+                        : isBusy
+                          ? 'border-blue-300 bg-blue-50/30'
+                          : 'border-slate-200 bg-white'
                     }`}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
-                      <div className="flex items-center gap-2">
-                        <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-slate-900 text-white">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white">
                           <Printer className="h-3.5 w-3.5" />
                         </span>
-                        <div>
-                          <p className="text-sm font-bold text-slate-900 uppercase tracking-wide">
-                            {group.printerName}
-                          </p>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="text-sm font-bold text-slate-900 uppercase tracking-wide">
+                              {group.printerName}
+                            </p>
+                            {resolvedTarget && (
+                              <span className="inline-flex items-center gap-1 rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 truncate max-w-[200px]">
+                                → {resolvedTarget}
+                              </span>
+                            )}
+                          </div>
                           <p className="text-[11px] text-slate-500">
-                            {group.items.length} ligne{group.items.length > 1 ? 's' : ''} · {group.totalQty} unité{group.totalQty > 1 ? 's' : ''}
+                            {group.items.length} ligne{group.items.length > 1 ? 's' : ''} · {group.totalQty} unité{group.totalQty > 1 ? 's' : ''} · 80mm
                           </p>
                         </div>
                       </div>
@@ -181,12 +563,14 @@ export function KitchenDispatchModal({
                       {isSent ? (
                         <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700">
                           <CheckCircle2 className="h-3.5 w-3.5" />
-                          Envoyé
+                          {sentInfo.channel === 'browser'
+                            ? 'Envoyé (80mm)'
+                            : `Imprimé → ${sentInfo.targetPrinter}`}
                         </span>
                       ) : (
                         <button
                           type="button"
-                          disabled={isBusy}
+                          disabled={busyKey !== null}
                           onClick={() =>
                             void handlePrintSingleStation(group.printerName, group.items, group.printerName)
                           }
@@ -201,6 +585,22 @@ export function KitchenDispatchModal({
                         </button>
                       )}
                     </div>
+
+                    {stationErr && (
+                      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                        <span>{stationErr}</span>
+                        <button
+                          type="button"
+                          disabled={busyKey !== null}
+                          onClick={() =>
+                            void handlePrintSingleStation(group.printerName, group.items, group.printerName, true)
+                          }
+                          className="rounded border border-red-300 bg-white px-2 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-100"
+                        >
+                          Imprimer via navigateur (80mm)
+                        </button>
+                      </div>
+                    )}
 
                     <ul className="mt-2.5 divide-y divide-slate-100 text-xs">
                       {group.items.map(r => (
@@ -248,12 +648,12 @@ export function KitchenDispatchModal({
                     {unassignedSent ? (
                       <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700">
                         <CheckCircle2 className="h-3.5 w-3.5" />
-                        Envoyé
+                        Envoyé (80mm)
                       </span>
                     ) : (
                       <button
                         type="button"
-                        disabled={busyKey === '__default' || busyKey === '__all'}
+                        disabled={busyKey !== null}
                         onClick={() =>
                           void handlePrintSingleStation(
                             'COMMANDE (PAR DÉFAUT)',
@@ -264,10 +664,31 @@ export function KitchenDispatchModal({
                         className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 transition disabled:opacity-50"
                       >
                         <Printer className="h-3.5 w-3.5" />
-                        Imprimer (par défaut)
+                        Imprimer (80mm)
                       </button>
                     )}
                   </div>
+
+                  {stationErrors['__default'] && (
+                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                      <span>{stationErrors['__default']}</span>
+                      <button
+                        type="button"
+                        disabled={busyKey !== null}
+                        onClick={() =>
+                          void handlePrintSingleStation(
+                            'COMMANDE (PAR DÉFAUT)',
+                            routing.unassigned,
+                            '__default',
+                            true,
+                          )
+                        }
+                        className="rounded border border-red-300 bg-white px-2 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-100"
+                      >
+                        Imprimer via navigateur (80mm)
+                      </button>
+                    </div>
+                  )}
 
                   <ul className="mt-2.5 divide-y divide-amber-100/70 text-xs">
                     {routing.unassigned.map(r => (
@@ -296,10 +717,10 @@ export function KitchenDispatchModal({
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-5 py-3.5 rounded-b-2xl">
           <div className="text-xs text-slate-500">
             {totalStations > 0 && remainingStations === 0
-              ? 'Tous les bons de commande ont été envoyés.'
+              ? 'Tous les bons de commande 80mm ont été envoyés.'
               : remainingStations > 0
-              ? `${remainingStations} poste${remainingStations > 1 ? 's' : ''} en attente d’impression`
-              : ''}
+                ? `${remainingStations} poste${remainingStations > 1 ? 's' : ''} en attente d’impression 80mm`
+                : ''}
           </div>
           <div className="flex items-center gap-2">
             {remainingStations > 0 && (
@@ -315,7 +736,7 @@ export function KitchenDispatchModal({
                   <Layers className="h-3.5 w-3.5" />
                 )}
                 {remainingStations > 1
-                  ? `Tout envoyer (${remainingStations} bons)`
+                  ? `Tout envoyer (${remainingStations} bons 80mm)`
                   : 'Envoyer le bon'}
               </button>
             )}

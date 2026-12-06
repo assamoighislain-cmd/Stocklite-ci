@@ -12,7 +12,7 @@ import { ROLE_LABELS, STATUS_USER_LABELS } from '../types';
 import { Modal } from './Modal';
 import { translateError } from '../lib/translateError';
 
-const CREATABLE_ROLES: UserRole[] = ['admin', 'caissier', 'gerant', 'commercial', 'controleur'];
+const CREATABLE_ROLES: UserRole[] = ['admin', 'caissier', 'gerant', 'commercial', 'controleur', 'auditeur_fne'];
 
 const STATUS_COLORS: Record<UserStatus, string> = {
   pending:   'bg-amber-500/10 text-amber-400 ring-1 ring-amber-500/30',
@@ -451,7 +451,7 @@ function UserRow({ user, isSelf, busy, editing, locations, commerciaux, onToggle
           </button>
           {editing && (
             <div className="absolute right-0 top-full mt-1 z-10 bg-white border border-gray-200 rounded-xl shadow-xl py-1 min-w-[170px]">
-              {(['admin', 'caissier', 'gerant', 'commercial', 'controleur'] as UserRole[]).map(r => (
+              {(['admin', 'caissier', 'gerant', 'commercial', 'controleur', 'auditeur_fne'] as UserRole[]).map(r => (
                 <button key={r} onClick={() => onRole(user, r)}
                   className={`w-full text-left px-3 py-2 text-xs hover:bg-gray-50 transition-colors ${user.role === r ? 'text-blue-600 font-semibold' : 'text-gray-700'}`}>
                   {ROLE_LABELS[r]}

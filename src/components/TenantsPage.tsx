@@ -1075,6 +1075,7 @@ function TenantDetail({ tenant, allUsers, subscriptions, onEdit, onAddSub, onDel
                       <option value="caissier">Caissier</option>
                       <option value="commercial">Commercial</option>
                       <option value="controleur">Contrôleur de caisse</option>
+                      <option value="auditeur_fne">Auditeur FNE</option>
                     </select>
                     {u.status === 'pending' && (
                       <button
@@ -1216,6 +1217,7 @@ function TenantDetail({ tenant, allUsers, subscriptions, onEdit, onAddSub, onDel
                   <option value="caissier">Caissier</option>
                   <option value="commercial">Commercial</option>
                   <option value="controleur">Contrôleur de caisse</option>
+                  <option value="auditeur_fne">Auditeur FNE</option>
                 </select>
               </div>
             </div>

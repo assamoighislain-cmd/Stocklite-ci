@@ -1,0 +1,570 @@
+import qz from 'qz-tray';
+
+/* ═══════════════════════════════════════════════════════════════════════
+   IMPRESSION DIRECTE 80mm VERS IMPRIMANTES RESPECTIVES (QZ TRAY / BRIDGE)
+   Supporte :
+   - QZ Tray (impression silencieuse ESC/POS 80mm ou HTML 80mm vers chaque
+     imprimante installée sur le poste : Bar, Cuisine, Pâtisserie, etc.)
+   - Pont d'impression local HTTP (optionnel)
+   - Mapping automatique ou manuel poste → imprimante système
+   ═══════════════════════════════════════════════════════════════════════ */
+
+export type DirectPrintFormat = 'escpos' | 'html';
+
+export interface DirectPrintConfig {
+  /** Preferred mode when QZ Tray or HTTP bridge is active */
+  format: DirectPrintFormat;
+  /** Optional local HTTP print bridge URL (e.g. http://localhost:9100/print) */
+  bridgeUrl: string;
+  /** Explicit station name -> OS printer name mapping */
+  printerMap: Record<string, string>;
+  /** Fallback OS printer for unassigned families */
+  defaultPrinter: string;
+}
+
+const CONFIG_STORAGE_KEY = 'stocklite_direct_print_config_v1';
+
+const DEFAULT_CONFIG: DirectPrintConfig = {
+  format: 'escpos',
+  bridgeUrl: '',
+  printerMap: {},
+  defaultPrinter: '',
+};
+
+let securityInitialized = false;
+let connectInFlight: Promise<boolean> | null = null;
+
+function ensureQzSecurity(): void {
+  if (securityInitialized) return;
+  securityInitialized = true;
+  try {
+    qz.security.setCertificatePromise((resolve: (value?: string) => void) => {
+      resolve('');
+    });
+    qz.security.setSignaturePromise(() => (resolve: (value?: string) => void) => {
+      resolve('');
+    });
+  } catch {
+    // ignore if already configured
+  }
+}
+
+export function getDirectPrintConfig(): DirectPrintConfig {
+  if (typeof window === 'undefined') return { ...DEFAULT_CONFIG };
+  try {
+    const raw = window.localStorage.getItem(CONFIG_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_CONFIG };
+    const parsed = JSON.parse(raw) as Partial<DirectPrintConfig>;
+    return {
+      format: parsed.format === 'html' ? 'html' : 'escpos',
+      bridgeUrl: typeof parsed.bridgeUrl === 'string' ? parsed.bridgeUrl.trim() : '',
+      printerMap:
+        parsed.printerMap && typeof parsed.printerMap === 'object' ? { ...parsed.printerMap } : {},
+      defaultPrinter: typeof parsed.defaultPrinter === 'string' ? parsed.defaultPrinter.trim() : '',
+    };
+  } catch {
+    return { ...DEFAULT_CONFIG };
+  }
+}
+
+export function saveDirectPrintConfig(next: DirectPrintConfig): DirectPrintConfig {
+  const sanitized: DirectPrintConfig = {
+    format: next.format === 'html' ? 'html' : 'escpos',
+    bridgeUrl: next.bridgeUrl.trim(),
+    printerMap: { ...next.printerMap },
+    defaultPrinter: next.defaultPrinter.trim(),
+  };
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(sanitized));
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+  return sanitized;
+}
+
+export function isQzConnected(): boolean {
+  try {
+    return qz.websocket.isActive();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Attempts a fast, non-intrusive connection to the local QZ Tray agent.
+ * Resolves to `true` if connected, `false` otherwise (never throws).
+ */
+export async function connectQzTray(timeoutMs = 1500): Promise<boolean> {
+  if (isQzConnected()) return true;
+  if (connectInFlight) return connectInFlight;
+
+  ensureQzSecurity();
+
+  connectInFlight = (async () => {
+    try {
+      await Promise.race([
+        qz.websocket.connect({ retries: 0, delay: 0 }),
+        new Promise<never>((_, reject) =>
+          window.setTimeout(() => reject(new Error('timeout')), timeoutMs),
+        ),
+      ]);
+      return isQzConnected();
+    } catch {
+      return false;
+    } finally {
+      connectInFlight = null;
+    }
+  })();
+
+  return connectInFlight;
+}
+
+export async function listOsPrinters(): Promise<string[]> {
+  const ok = await connectQzTray();
+  if (!ok) return [];
+  try {
+    const found = await qz.printers.find();
+    if (Array.isArray(found)) {
+      return found.filter((p): p is string => typeof p === 'string' && p.trim().length > 0);
+    }
+    if (typeof found === 'string' && found.trim().length > 0) {
+      return [found];
+    }
+    return [];
+  } catch {
+    return [];
+  }
+}
+
+export async function getOsDefaultPrinter(): Promise<string | null> {
+  const ok = await connectQzTray();
+  if (!ok) return null;
+  try {
+    const def = await qz.printers.getDefault();
+    return typeof def === 'string' && def.trim() ? def : null;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeName(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+/**
+ * Resolves the exact OS printer name to target for a given StockLite station
+ * (e.g. "Bar", "Cuisine", "Pâtisserie", or "__default").
+ */
+export function resolveTargetOsPrinter(
+  stationKey: string,
+  stationLabel: string,
+  osPrinters: string[],
+  config: DirectPrintConfig,
+  osDefaultPrinter: string | null = null,
+): string | null {
+  // 1. Explicit user mapping for this station
+  if (stationKey === '__default') {
+    if (config.defaultPrinter) {
+      if (osPrinters.length === 0 || osPrinters.includes(config.defaultPrinter)) {
+        return config.defaultPrinter;
+      }
+    }
+    return osDefaultPrinter ?? osPrinters[0] ?? null;
+  }
+
+  const mapped = config.printerMap[stationKey] || config.printerMap[stationLabel];
+  if (mapped && (osPrinters.length === 0 || osPrinters.includes(mapped))) {
+    return mapped;
+  }
+
+  if (osPrinters.length === 0) return null;
+
+  const targetNorm = normalizeName(stationLabel);
+  if (!targetNorm) return config.defaultPrinter || osDefaultPrinter || null;
+
+  // 2. Exact normalized match
+  const exact = osPrinters.find(p => normalizeName(p) === targetNorm);
+  if (exact) return exact;
+
+  // 3. Whole-word or substring match (e.g. "Bar" -> "EPSON TM-T20III Bar")
+  const containsTarget = osPrinters.find(p => {
+    const pNorm = normalizeName(p);
+    return pNorm.includes(targetNorm) || targetNorm.includes(pNorm);
+  });
+  if (containsTarget) return containsTarget;
+
+  return null;
+}
+
+/* ── 80mm ESC/POS encoder (48 columns, Code Page 858 French accents) ─── */
+
+const CP858_MAP: Record<string, number> = {
+  'Ç': 0x80,
+  'ü': 0x81,
+  'é': 0x82,
+  'â': 0x83,
+  'ä': 0x84,
+  'à': 0x85,
+  'ç': 0x87,
+  'ê': 0x88,
+  'ë': 0x89,
+  'è': 0x8a,
+  'ï': 0x8b,
+  'î': 0x8c,
+  'É': 0x90,
+  'ô': 0x93,
+  'ö': 0x94,
+  'û': 0x96,
+  'ù': 0x97,
+  '€': 0xd5,
+  '°': 0xf8,
+};
+
+function sanitizeForThermal(input: string): string {
+  return input
+    .replace(/[’‘`]/g, "'")
+    .replace(/[“”«»]/g, '"')
+    .replace(/[–—]/g, '-')
+    .replace(/·/g, '-')
+    .replace(/…/g, '...')
+    .replace(/Œ/g, 'OE')
+    .replace(/œ/g, 'oe')
+    .replace(/À|Â|Ä/g, 'A')
+    .replace(/È|Ê|Ë/g, 'E')
+    .replace(/Î|Ï/g, 'I')
+    .replace(/Ô|Ö/g, 'O')
+    .replace(/Ù|Û|Ü/g, 'U')
+    .replace(/Ÿ/g, 'Y')
+    .replace(/\u00A0/g, ' ');
+}
+
+function encodeCp858(text: string): number[] {
+  const clean = sanitizeForThermal(text);
+  const bytes: number[] = [];
+  for (let i = 0; i < clean.length; i++) {
+    const ch = clean[i];
+    const code = ch.charCodeAt(0);
+    if (code >= 0x20 && code <= 0x7e) {
+      bytes.push(code);
+    } else if (ch === '\n') {
+      bytes.push(0x0a);
+    } else if (CP858_MAP[ch] !== undefined) {
+      bytes.push(CP858_MAP[ch]);
+    } else {
+      // Fallback: strip diacritics to plain ASCII
+      const stripped = ch.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      const fallback = stripped.charCodeAt(0);
+      bytes.push(fallback >= 0x20 && fallback <= 0x7e ? fallback : 0x20);
+    }
+  }
+  return bytes;
+}
+
+function bytesToBase64(bytes: number[]): string {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.slice(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function wrapLine(text: string, width: number): string[] {
+  const words = sanitizeForThermal(text).trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return [''];
+  const lines: string[] = [];
+  let current = '';
+  for (const word of words) {
+    if (!current) {
+      if (word.length <= width) {
+        current = word;
+      } else {
+        for (let i = 0; i < word.length; i += width) {
+          lines.push(word.slice(i, i + width));
+        }
+      }
+    } else if (current.length + 1 + word.length <= width) {
+      current += ' ' + word;
+    } else {
+      lines.push(current);
+      if (word.length <= width) {
+        current = word;
+      } else {
+        current = '';
+        for (let i = 0; i < word.length; i += width) {
+          const part = word.slice(i, i + width);
+          if (part.length === width) lines.push(part);
+          else current = part;
+        }
+      }
+    }
+  }
+  if (current) lines.push(current);
+  return lines;
+}
+
+export interface EscPosTicketPayload {
+  stationName: string;
+  orderNumber: string;
+  timestamp: string;
+  customerName?: string | null;
+  serverName?: string | null;
+  isComplement: boolean;
+  items: { quantity: number; description: string; familyName?: string | null }[];
+  notes?: string | null;
+  companyName?: string | null;
+}
+
+/**
+ * Generates raw 80mm ESC/POS binary commands encoded in Base64 (48 columns,
+ * CP858 French accents, bold double-height station banner & quantities, auto-cut).
+ */
+export function buildEscPos80mmTicketBase64(payload: EscPosTicketPayload): string {
+  const COLS = 48;
+  const out: number[] = [];
+  const pushCmd = (...cmds: number[]) => out.push(...cmds);
+  const pushText = (txt: string) => out.push(...encodeCp858(txt));
+  const pushLine = (txt = '') => {
+    pushText(txt);
+    out.push(0x0a);
+  };
+
+  // ESC @ (Init) + ESC t 19 (PC858 codepage)
+  pushCmd(0x1b, 0x40);
+  pushCmd(0x1b, 0x74, 0x13);
+
+  // Center align
+  pushCmd(0x1b, 0x61, 0x01);
+
+  // Station banner: reverse video + bold + double width/height
+  pushCmd(0x1d, 0x42, 0x01); // GS B 1 (invert)
+  pushCmd(0x1b, 0x45, 0x01); // ESC E 1 (bold)
+  pushCmd(0x1d, 0x21, 0x11); // GS ! 0x11 (2x width, 2x height)
+  pushLine(` ${payload.stationName.toUpperCase()} `);
+  pushCmd(0x1d, 0x21, 0x00); // Normal size
+  pushCmd(0x1d, 0x42, 0x00); // Invert OFF
+  pushLine();
+
+  // Complement badge if adding items to an already printed order
+  if (payload.isComplement) {
+    pushCmd(0x1b, 0x45, 0x01);
+    pushLine('*** + COMPLEMENT DE COMMANDE (AJOUT) ***');
+    pushCmd(0x1b, 0x45, 0x00);
+  }
+
+  // Title & Meta
+  pushCmd(0x1b, 0x45, 0x01);
+  pushLine('BON DE COMMANDE');
+  pushCmd(0x1b, 0x45, 0x00);
+  pushLine(`${payload.orderNumber}  -  ${payload.timestamp}`);
+
+  if (payload.customerName) {
+    pushCmd(0x1b, 0x45, 0x01);
+    pushCmd(0x1d, 0x21, 0x01); // Double height
+    pushLine(payload.customerName.toUpperCase());
+    pushCmd(0x1d, 0x21, 0x00);
+    pushCmd(0x1b, 0x45, 0x00);
+  }
+  if (payload.serverName) {
+    pushLine(`Serveur / Comm. : ${payload.serverName}`);
+  }
+
+  // Left align for items
+  pushCmd(0x1b, 0x61, 0x00);
+  pushLine('='.repeat(COLS));
+  pushCmd(0x1b, 0x45, 0x01);
+  pushLine('QTE   ARTICLE');
+  pushCmd(0x1b, 0x45, 0x00);
+  pushLine('-'.repeat(COLS));
+
+  let totalQty = 0;
+  for (const item of payload.items) {
+    totalQty += Number(item.quantity || 0);
+    const qtyPrefix = `${item.quantity}x`.padEnd(6, ' ');
+    const wrapped = wrapLine(item.description, COLS - 6);
+
+    // Double height + bold for instant legibility in kitchen/bar
+    pushCmd(0x1b, 0x45, 0x01);
+    pushCmd(0x1d, 0x21, 0x01);
+    pushLine(`${qtyPrefix}${wrapped[0] ?? ''}`);
+    for (let i = 1; i < wrapped.length; i++) {
+      pushLine(`${'      '}${wrapped[i]}`);
+    }
+    pushCmd(0x1d, 0x21, 0x00);
+    pushCmd(0x1b, 0x45, 0x00);
+
+    if (item.familyName) {
+      pushLine(`      [${item.familyName}]`);
+    }
+  }
+
+  pushLine('-'.repeat(COLS));
+
+  // Summary row (left/right padded to 48 cols)
+  const leftSummary = `Lignes : ${payload.items.length}`;
+  const rightSummary = `Total qte : ${totalQty}`;
+  const gap = Math.max(1, COLS - leftSummary.length - rightSummary.length);
+  pushCmd(0x1b, 0x45, 0x01);
+  pushLine(`${leftSummary}${' '.repeat(gap)}${rightSummary}`);
+  pushCmd(0x1b, 0x45, 0x00);
+
+  if (payload.notes?.trim()) {
+    pushLine();
+    pushCmd(0x1b, 0x45, 0x01);
+    pushLine('NOTES :');
+    pushCmd(0x1b, 0x45, 0x00);
+    for (const ln of wrapLine(payload.notes.trim(), COLS)) {
+      pushLine(ln);
+    }
+  }
+
+  pushLine('='.repeat(COLS));
+  if (payload.companyName) {
+    pushCmd(0x1b, 0x61, 0x01);
+    pushLine(payload.companyName);
+  }
+
+  // Feed 4 lines & partial cut (GS V 66 0)
+  pushCmd(0x1b, 0x64, 0x04);
+  pushCmd(0x1d, 0x56, 0x42, 0x00);
+
+  return bytesToBase64(out);
+}
+
+/**
+ * Sends a single 80mm ticket directly to a specific OS printer via QZ Tray.
+ */
+export async function printViaQzTray(
+  osPrinterName: string,
+  options: {
+    format: DirectPrintFormat;
+    escposBase64: string;
+    html: string;
+    jobName: string;
+  },
+): Promise<void> {
+  const connected = await connectQzTray(2500);
+  if (!connected) {
+    throw new Error('QZ Tray n’est pas démarré sur ce poste.');
+  }
+
+  if (options.format === 'html') {
+    const cfg = qz.configs.create(osPrinterName, {
+      size: { width: 80, height: null },
+      units: 'mm',
+      margins: 0,
+      scaleContent: true,
+      colorType: 'blackwhite',
+      jobName: options.jobName,
+    });
+    await qz.print(cfg, [
+      {
+        type: 'pixel',
+        format: 'html',
+        flavor: 'plain',
+        data: options.html,
+      },
+    ]);
+  } else {
+    const cfg = qz.configs.create(osPrinterName, {
+      jobName: options.jobName,
+    });
+    await qz.print(cfg, [
+      {
+        type: 'raw',
+        format: 'command',
+        flavor: 'base64',
+        data: options.escposBase64,
+      },
+    ]);
+  }
+}
+
+/**
+ * Validates and sends a single 80mm ticket to an optional local HTTP print bridge.
+ */
+export async function printViaLocalBridge(
+  bridgeUrl: string,
+  osPrinterName: string,
+  options: {
+    format: DirectPrintFormat;
+    escposBase64: string;
+    html: string;
+    jobName: string;
+  },
+): Promise<void> {
+  let parsed: URL;
+  try {
+    parsed = new URL(bridgeUrl);
+  } catch {
+    throw new Error('Adresse du pont d’impression invalide.');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Le pont d’impression doit utiliser http:// ou https://.');
+  }
+
+  const res = await fetch(parsed.toString(), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      printer: osPrinterName,
+      format: '80mm',
+      mode: options.format,
+      jobName: options.jobName,
+      escpos_base64: options.escposBase64,
+      html: options.html,
+    }),
+  });
+
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '');
+    throw new Error(detail ? `Pont local (${res.status}) : ${detail}` : `Erreur pont local (${res.status})`);
+  }
+}
+
+/**
+ * Prints a quick 80mm test slip directly to a chosen OS printer.
+ */
+export async function printTestTicket80mm(osPrinterName: string, config: DirectPrintConfig): Promise<void> {
+  const nowStr = new Date().toLocaleString('fr-FR', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  const escposBase64 = buildEscPos80mmTicketBase64({
+    stationName: osPrinterName,
+    orderNumber: 'TEST-80MM',
+    timestamp: nowStr,
+    customerName: 'Test imprimante 80mm',
+    isComplement: false,
+    items: [{ quantity: 1, description: 'Connexion directe OK (80mm)' }],
+    companyName: 'StockLite',
+  });
+  const html = `<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8"><style>@page{size:80mm auto;margin:0}body{width:80mm;margin:0;padding:3mm;font-family:'Courier New',monospace;font-size:13px;color:#000;background:#fff;text-align:center}.box{border:2px solid #000;padding:6px;font-weight:900;font-size:16px;text-transform:uppercase}</style></head><body><div class="box">${osPrinterName.replace(/[<>&"]/g, '')}</div><p style="margin-top:8px;font-weight:700">TEST IMPRESSION DIRECTE 80MM</p><p>${nowStr}</p></body></html>`;
+
+  if (config.bridgeUrl) {
+    await printViaLocalBridge(config.bridgeUrl, osPrinterName, {
+      format: config.format,
+      escposBase64,
+      html,
+      jobName: `Test 80mm — ${osPrinterName}`,
+    });
+    return;
+  }
+
+  await printViaQzTray(osPrinterName, {
+    format: config.format,
+    escposBase64,
+    html,
+    jobName: `Test 80mm — ${osPrinterName}`,
+  });
+}
