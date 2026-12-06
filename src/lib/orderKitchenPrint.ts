@@ -8,6 +8,7 @@ import {
   listOsPrinters,
   printViaLocalBridge,
   printViaQzTray,
+  probeLocalBridge,
   resolveTargetOsPrinter,
   type DirectPrintConfig,
 } from './directPrint';
@@ -353,6 +354,8 @@ export function buildKitchenTicketHtml(
 
 export interface DispatchContext {
   config?: DirectPrintConfig;
+  bridgeAvailable?: boolean;
+  bridgePrintUrl?: string | null;
   qzAvailable?: boolean;
   osPrinters?: string[];
   osDefaultPrinter?: string | null;
@@ -409,12 +412,63 @@ export async function dispatchKitchenTicketToPrinter(
   const jobName = `Bon 80mm ${station.printerName} — ${order.order_number}`;
 
   if (!ctx.forceBrowser) {
-    // 1. Local HTTP Print Bridge (if configured)
+    // 1. Local HTTP Print Bridge (auto-detected on 127.0.0.1:9100 or custom URL — zero QZ Tray)
+    const bridgeInfo =
+      ctx.bridgeAvailable === true && ctx.bridgePrintUrl
+        ? {
+            ok: true,
+            printUrl: ctx.bridgePrintUrl,
+            printers: ctx.osPrinters ?? [],
+            defaultPrinter: ctx.osDefaultPrinter ?? null,
+          }
+        : ctx.bridgeAvailable === false
+          ? { ok: false, printUrl: '', printers: [] as string[], defaultPrinter: null as string | null }
+          : await probeLocalBridge(config.bridgeUrl, 1500);
+
+    if (bridgeInfo.ok) {
+      const resolvedBridgePrinter =
+        bridgeInfo.printers.length > 0
+          ? resolveTargetOsPrinter(
+              station.key,
+              station.printerName,
+              bridgeInfo.printers,
+              config,
+              bridgeInfo.defaultPrinter,
+            )
+          : station.key === '__default'
+            ? config.defaultPrinter || bridgeInfo.defaultPrinter || '__default'
+            : config.printerMap[station.key] ||
+              config.printerMap[station.printerName] ||
+              station.printerName;
+
+      if (!resolvedBridgePrinter && bridgeInfo.printers.length > 0) {
+        throw new Error(
+          `Aucune imprimante Windows associée au poste « ${station.printerName} ». Sélectionnez l’imprimante correspondante sur la carte du poste.`,
+        );
+      }
+
+      const targetName = resolvedBridgePrinter || station.printerName;
+      await printViaLocalBridge(bridgeInfo.printUrl, targetName, {
+        format: config.format,
+        escposBase64,
+        html: fullHtml,
+        jobName,
+      });
+      return {
+        key: station.key,
+        stationName: station.printerName,
+        targetPrinter: targetName,
+        channel: 'bridge',
+      };
+    }
+
     if (config.bridgeUrl) {
       const targetName =
-        (station.key === '__default'
+        station.key === '__default'
           ? config.defaultPrinter || station.printerName
-          : config.printerMap[station.key] || config.printerMap[station.printerName] || station.printerName);
+          : config.printerMap[station.key] ||
+            config.printerMap[station.printerName] ||
+            station.printerName;
       await printViaLocalBridge(config.bridgeUrl, targetName, {
         format: config.format,
         escposBase64,
@@ -516,30 +570,53 @@ export async function dispatchAllKitchenTickets(
   if (validStations.length === 0) return [];
 
   const config = callbacks.ctx?.config ?? getDirectPrintConfig();
-  const useBridge = Boolean(!callbacks.ctx?.forceBrowser && config.bridgeUrl);
+  const forceBrowser = Boolean(callbacks.ctx?.forceBrowser);
+
+  let bridgeAvailable = false;
+  let bridgePrintUrl: string | null = null;
+  let osPrinters: string[] = callbacks.ctx?.osPrinters ?? [];
+  let osDefaultPrinter: string | null = callbacks.ctx?.osDefaultPrinter ?? null;
+
+  if (!forceBrowser) {
+    if (callbacks.ctx?.bridgeAvailable === true && callbacks.ctx.bridgePrintUrl) {
+      bridgeAvailable = true;
+      bridgePrintUrl = callbacks.ctx.bridgePrintUrl;
+    } else if (callbacks.ctx?.bridgeAvailable !== false) {
+      const probed = await probeLocalBridge(config.bridgeUrl, 1500);
+      if (probed.ok) {
+        bridgeAvailable = true;
+        bridgePrintUrl = probed.printUrl;
+        if (osPrinters.length === 0) osPrinters = probed.printers;
+        if (!osDefaultPrinter) osDefaultPrinter = probed.defaultPrinter;
+      }
+    }
+  }
+
+  const useBridge = !forceBrowser && (bridgeAvailable || Boolean(config.bridgeUrl));
   const qzAvailable =
-    callbacks.ctx?.forceBrowser || useBridge
+    forceBrowser || useBridge
       ? false
       : callbacks.ctx?.qzAvailable === true
         ? true
         : await connectQzTray(3000);
-  const osPrinters = qzAvailable
-    ? callbacks.ctx?.osPrinters && callbacks.ctx.osPrinters.length > 0
-      ? callbacks.ctx.osPrinters
-      : await listOsPrinters()
-    : [];
-  const osDefaultPrinter = qzAvailable
-    ? callbacks.ctx?.osDefaultPrinter !== undefined && callbacks.ctx.osDefaultPrinter !== null
-      ? callbacks.ctx.osDefaultPrinter
-      : await getOsDefaultPrinter()
-    : null;
+
+  if (qzAvailable) {
+    if (osPrinters.length === 0) {
+      osPrinters = await listOsPrinters();
+    }
+    if (!osDefaultPrinter) {
+      osDefaultPrinter = await getOsDefaultPrinter();
+    }
+  }
 
   const sharedCtx: DispatchContext = {
     config,
+    bridgeAvailable,
+    bridgePrintUrl,
     qzAvailable,
     osPrinters,
     osDefaultPrinter,
-    forceBrowser: callbacks.ctx?.forceBrowser,
+    forceBrowser,
   };
 
   const outcomes: StationDispatchOutcome[] = [];

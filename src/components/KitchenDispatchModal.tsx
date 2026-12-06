@@ -24,10 +24,12 @@ import {
 import {
   connectQzTray,
   downloadQzOverrideCert,
+  downloadWindowsPrintBridge,
   getDirectPrintConfig,
   getOsDefaultPrinter,
   listOsPrinters,
   printTestTicket80mm,
+  probeLocalBridge,
   resolveTargetOsPrinter,
   saveDirectPrintConfig,
   type DirectPrintConfig,
@@ -93,8 +95,10 @@ export function KitchenDispatchModal({
     total: number;
   } | null>(null);
 
-  // Direct 80mm printer bridge state (QZ Tray or optional local HTTP bridge)
+  // Direct 80mm printer bridge state (Local Windows HTTP Bridge or QZ Tray)
   const [directConfig, setDirectConfig] = useState<DirectPrintConfig>(() => getDirectPrintConfig());
+  const [bridgeConnected, setBridgeConnected] = useState(false);
+  const [bridgePrintUrl, setBridgePrintUrl] = useState<string | null>(null);
   const [qzConnected, setQzConnected] = useState(false);
   const [probingQz, setProbingQz] = useState(false);
   const [osPrinters, setOsPrinters] = useState<string[]>([]);
@@ -103,28 +107,60 @@ export function KitchenDispatchModal({
   const [testingPrinter, setTestingPrinter] = useState<string | null>(null);
   const [testNotice, setTestNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
-  const probePrinters = useCallback(async (timeoutMs = 4000) => {
+  const probePrinters = useCallback(async (timeoutMs = 3500, customBridgeUrl?: string) => {
     setProbingQz(true);
     try {
-      const ok = await connectQzTray(timeoutMs);
-      setQzConnected(ok);
-      if (ok) {
+      const cfgUrl = customBridgeUrl ?? getDirectPrintConfig().bridgeUrl;
+      const bridge = await probeLocalBridge(cfgUrl, Math.min(2000, timeoutMs));
+      if (bridge.ok) {
+        setBridgeConnected(true);
+        setBridgePrintUrl(bridge.printUrl);
+        setQzConnected(false);
+        setOsPrinters(bridge.printers);
+        setOsDefaultPrinter(bridge.defaultPrinter);
+        return {
+          bridgeOk: true,
+          bridgeUrl: bridge.printUrl,
+          qzOk: false,
+          printers: bridge.printers,
+          defPrinter: bridge.defaultPrinter,
+        };
+      }
+
+      setBridgeConnected(false);
+      setBridgePrintUrl(null);
+
+      const qzOk = await connectQzTray(timeoutMs);
+      setQzConnected(qzOk);
+      if (qzOk) {
         const printers = await listOsPrinters();
         const defPrinter = await getOsDefaultPrinter();
         setOsPrinters(printers);
         setOsDefaultPrinter(defPrinter);
-        return { ok: true, printers, defPrinter };
+        return {
+          bridgeOk: false,
+          bridgeUrl: null as string | null,
+          qzOk: true,
+          printers,
+          defPrinter,
+        };
       }
       setOsPrinters([]);
       setOsDefaultPrinter(null);
-      return { ok: false, printers: [] as string[], defPrinter: null as string | null };
+      return {
+        bridgeOk: false,
+        bridgeUrl: null as string | null,
+        qzOk: false,
+        printers: [] as string[],
+        defPrinter: null as string | null,
+      };
     } finally {
       setProbingQz(false);
     }
   }, []);
 
   useEffect(() => {
-    void probePrinters(4000);
+    void probePrinters(3500);
   }, [probePrinters]);
 
   const allItems = order.items ?? [];
@@ -154,27 +190,30 @@ export function KitchenDispatchModal({
   const remainingStations =
     pendingGroups.length + (routing.unassigned.length > 0 && !unassignedSent ? 1 : 0);
 
-  const directModeActive = qzConnected || Boolean(directConfig.bridgeUrl);
+  const directModeActive = bridgeConnected || qzConnected || Boolean(directConfig.bridgeUrl);
+  const hasLivePrinters = (bridgeConnected || qzConnected) && osPrinters.length > 0;
 
   function updateDirectConfig(updater: (prev: DirectPrintConfig) => DirectPrintConfig) {
     setDirectConfig(prev => saveDirectPrintConfig(updater(prev)));
   }
 
   function getResolvedPrinterLabel(stationKey: string, stationName: string): string | null {
+    if (bridgeConnected || qzConnected) {
+      return resolveTargetOsPrinter(
+        stationKey,
+        stationName,
+        osPrinters,
+        directConfig,
+        osDefaultPrinter,
+      );
+    }
     if (directConfig.bridgeUrl) {
       if (stationKey === '__default') {
         return directConfig.defaultPrinter || stationName;
       }
       return directConfig.printerMap[stationKey] || directConfig.printerMap[stationName] || stationName;
     }
-    if (!qzConnected) return null;
-    return resolveTargetOsPrinter(
-      stationKey,
-      stationName,
-      osPrinters,
-      directConfig,
-      osDefaultPrinter,
-    );
+    return null;
   }
 
   async function handlePrintSingleStation(
@@ -191,12 +230,16 @@ export function KitchenDispatchModal({
       return next;
     });
     try {
+      let liveBridge = bridgeConnected;
+      let liveBridgeUrl = bridgePrintUrl;
       let liveQz = qzConnected;
       let livePrinters = osPrinters;
       let liveDefault = osDefaultPrinter;
-      if (!forceBrowser && !directConfig.bridgeUrl && (!liveQz || livePrinters.length === 0)) {
+      if (!forceBrowser && !liveBridge && !liveQz) {
         const probed = await probePrinters(3000);
-        liveQz = probed.ok;
+        liveBridge = probed.bridgeOk;
+        liveBridgeUrl = probed.bridgeUrl;
+        liveQz = probed.qzOk;
         livePrinters = probed.printers;
         liveDefault = probed.defPrinter;
       }
@@ -208,6 +251,8 @@ export function KitchenDispatchModal({
         isComplement,
         {
           config: directConfig,
+          bridgeAvailable: liveBridge ? true : false,
+          bridgePrintUrl: liveBridgeUrl,
           qzAvailable: liveQz ? true : undefined,
           osPrinters: livePrinters.length > 0 ? livePrinters : undefined,
           osDefaultPrinter: liveDefault,
@@ -258,12 +303,16 @@ export function KitchenDispatchModal({
     setStationErrors({});
     let hadError = false;
     try {
+      let liveBridge = bridgeConnected;
+      let liveBridgeUrl = bridgePrintUrl;
       let liveQz = qzConnected;
       let livePrinters = osPrinters;
       let liveDefault = osDefaultPrinter;
-      if (!directConfig.bridgeUrl && (!liveQz || livePrinters.length === 0)) {
+      if (!liveBridge && !liveQz) {
         const probed = await probePrinters(3000);
-        liveQz = probed.ok;
+        liveBridge = probed.bridgeOk;
+        liveBridgeUrl = probed.bridgeUrl;
+        liveQz = probed.qzOk;
         livePrinters = probed.printers;
         liveDefault = probed.defPrinter;
       }
@@ -271,6 +320,8 @@ export function KitchenDispatchModal({
       await dispatchAllKitchenTickets(order, settings, batch, isComplement, {
         ctx: {
           config: directConfig,
+          bridgeAvailable: liveBridge ? true : false,
+          bridgePrintUrl: liveBridgeUrl,
           qzAvailable: liveQz ? true : undefined,
           osPrinters: livePrinters.length > 0 ? livePrinters : undefined,
           osDefaultPrinter: liveDefault,
@@ -388,11 +439,13 @@ export function KitchenDispatchModal({
                     Routage direct vers les imprimantes 80mm
                   </p>
                   <p className="text-[11px] text-slate-500">
-                    {directConfig.bridgeUrl
-                      ? `Pont local configuré (${directConfig.bridgeUrl})`
-                      : qzConnected
-                        ? `QZ Tray connecté · ${osPrinters.length} imprimante${osPrinters.length > 1 ? 's' : ''} détectée${osPrinters.length > 1 ? 's' : ''}`
-                        : 'QZ Tray non détecté — impression 80mm poste par poste via le navigateur.'}
+                    {bridgeConnected
+                      ? `Pont local Windows connecté · ${osPrinters.length} imprimante${osPrinters.length > 1 ? 's' : ''} détectée${osPrinters.length > 1 ? 's' : ''} (sans QZ Tray)`
+                      : directConfig.bridgeUrl
+                        ? `Pont local configuré (${directConfig.bridgeUrl})`
+                        : qzConnected
+                          ? `QZ Tray connecté · ${osPrinters.length} imprimante${osPrinters.length > 1 ? 's' : ''} détectée${osPrinters.length > 1 ? 's' : ''}`
+                          : 'Aucun pont local détecté — téléchargez le pont Windows ci-dessous pour imprimer directement sans QZ Tray.'}
                   </p>
                 </div>
                 <button
@@ -404,6 +457,43 @@ export function KitchenDispatchModal({
                   <RefreshCw className={`h-3.5 w-3.5 ${probingQz ? 'animate-spin' : ''}`} />
                   Détecter
                 </button>
+              </div>
+
+              {/* Recommended 1-click StockLite Local Windows Bridge (replaces QZ Tray) */}
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50/80 p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <Zap className="h-4 w-4 shrink-0 text-emerald-700" />
+                    <p className="font-bold text-slate-900">
+                      Pont local Windows StockLite (sans QZ Tray, sans certificat)
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      downloadWindowsPrintBridge();
+                      setTestNotice({
+                        ok: true,
+                        text: 'Fichier « StockLite-Pont-Impression.bat » téléchargé. Double-cliquez dessus sur votre PC Windows, puis cliquez sur Détecter.',
+                      });
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-500 transition"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Télécharger le pont Windows (.bat)
+                  </button>
+                </div>
+                <ol className="list-decimal pl-4 space-y-0.5 text-[11px] leading-relaxed text-slate-700">
+                  <li>
+                    Téléchargez <strong>StockLite-Pont-Impression.bat</strong> (aucune installation, aucun Java, aucun droit administrateur requis).
+                  </li>
+                  <li>
+                    Double-cliquez sur le fichier : une petite fenêtre noire s’ouvre et liste vos imprimantes Windows sur le port <strong>9100</strong>.
+                  </li>
+                  <li>
+                    Cliquez sur <strong>Détecter</strong> : vos imprimantes s’affichent immédiatement et l’impression directe 80 mm fonctionne sans aucune alerte.
+                  </li>
+                </ol>
               </div>
 
               {/* Format selector for direct printing */}
@@ -435,11 +525,11 @@ export function KitchenDispatchModal({
                 </div>
               </div>
 
-              {/* Station -> OS printer mapping (when QZ Tray detected printers) */}
-              {qzConnected && osPrinters.length > 0 && (
+              {/* Station -> OS printer mapping (Local Bridge or QZ Tray) */}
+              {hasLivePrinters && (
                 <div className="space-y-2 pt-2 border-t border-slate-200/80">
                   <p className="font-semibold text-slate-700">
-                    Associer chaque poste à son imprimante système
+                    Associer chaque poste à son imprimante Windows
                   </p>
                   {routing.groups.map(group => {
                     const resolved = getResolvedPrinterLabel(group.printerName, group.printerName) ?? '';
@@ -505,10 +595,10 @@ export function KitchenDispatchModal({
                 </div>
               )}
 
-              {/* Optional local HTTP print bridge */}
+              {/* Optional custom bridge URL */}
               <div className="pt-2 border-t border-slate-200/80 space-y-1">
                 <label className="block font-semibold text-slate-700">
-                  Pont d’impression local HTTP (optionnel)
+                  Adresse du pont local (détecté automatiquement sur http://127.0.0.1:9100)
                 </label>
                 <div className="flex items-center gap-2">
                   <input
@@ -517,7 +607,7 @@ export function KitchenDispatchModal({
                     onChange={e =>
                       updateDirectConfig(c => ({ ...c, bridgeUrl: e.target.value }))
                     }
-                    placeholder="http://localhost:9100/print"
+                    placeholder="http://127.0.0.1:9100/print"
                     className="flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 placeholder-slate-400 outline-none focus:border-blue-500"
                   />
                   {directConfig.bridgeUrl && (
@@ -532,78 +622,48 @@ export function KitchenDispatchModal({
                 </div>
               </div>
 
-              {/* QZ Tray trust certificate (eliminates "Untrusted website" prompt) */}
-              <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5">
-                    <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-700" />
-                    <p className="font-bold text-slate-900">
-                      Supprimer le message « Untrusted website »
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void downloadQzOverrideCert()
-                        .then(() =>
-                          setTestNotice({
-                            ok: true,
-                            text: 'Certificat « override.crt » téléchargé. Ajoutez-le dans QZ Tray → Site Manager (+) ou dans C:\\Program Files\\QZ Tray\\ puis redémarrez QZ Tray.',
-                          }),
-                        )
-                        .catch(err =>
-                          setTestNotice({
-                            ok: false,
-                            text: err instanceof Error ? err.message : 'Impossible de générer le certificat.',
-                          }),
-                        );
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-500 transition"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    Télécharger override.crt
-                  </button>
-                </div>
-                <ol className="list-decimal pl-4 space-y-1 text-[11px] leading-relaxed text-slate-600">
-                  <li>
-                    Cliquez sur <strong>Télécharger override.crt</strong> depuis <strong>ce navigateur</strong> et copiez le fichier dans{' '}
-                    <code className="font-mono font-semibold text-slate-800">C:\Program Files\QZ Tray\override.crt</code>.
-                  </li>
-                  <li>
-                    Ouvrez <code className="font-mono font-semibold text-slate-800">C:\Program Files\QZ Tray\qz-tray.properties</code> (en tant qu’administrateur) et ajoutez à la fin :{' '}
-                    <code className="rounded bg-white px-1.5 py-0.5 font-mono font-semibold text-emerald-900 border border-emerald-200">
-                      authcert.override=C:/Program Files/QZ Tray/override.crt
-                    </code>
-                  </li>
-                  <li>
-                    Fermez complètement QZ Tray (clic droit → <strong>Exit</strong>), relancez-le puis rechargez cette page : <strong>Trusted</strong> passera au vert et <strong>Remember this decision + Allow</strong> sera actif.
-                  </li>
-                </ol>
-              </div>
-
-              {!directModeActive && (
-                <div className="rounded-lg border border-blue-200 bg-blue-50/70 p-3 space-y-2">
+              {/* Optional alternative: QZ Tray */}
+              <details className="rounded-lg border border-slate-200 bg-white p-2.5">
+                <summary className="cursor-pointer font-semibold text-slate-700 select-none">
+                  Option alternative : utiliser QZ Tray (certificat override.crt)
+                </summary>
+                <div className="mt-2.5 space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="font-bold text-slate-900">
-                      Installer QZ Tray sur ce poste (gratuit)
-                    </p>
-                    <a
-                      href="https://qz.io/download/"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-blue-500 transition"
+                    <div className="flex items-center gap-1.5">
+                      <ShieldCheck className="h-4 w-4 shrink-0 text-slate-600" />
+                      <span className="font-semibold text-slate-800">Certificat QZ Tray</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void downloadQzOverrideCert()
+                          .then(() =>
+                            setTestNotice({
+                              ok: true,
+                              text: 'Certificat « override.crt » téléchargé. Copiez-le dans C:\\Program Files\\QZ Tray\\ puis redémarrez QZ Tray.',
+                            }),
+                          )
+                          .catch(err =>
+                            setTestNotice({
+                              ok: false,
+                              text: err instanceof Error ? err.message : 'Impossible de générer le certificat.',
+                            }),
+                          );
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 transition"
                     >
                       <Download className="h-3.5 w-3.5" />
-                      Télécharger QZ Tray
-                    </a>
+                      Télécharger override.crt
+                    </button>
                   </div>
-                  <ol className="list-decimal pl-4 space-y-0.5 text-[11px] leading-relaxed text-slate-600">
-                    <li>Téléchargez et installez <strong>QZ Tray</strong> (Windows, macOS ou Linux) sur le poste de caisse.</li>
-                    <li>Lancez QZ Tray (icône imprimante verte dans la barre des tâches) puis cliquez sur <strong>Détecter</strong>.</li>
-                    <li>Au premier envoi, cochez <strong>Remember this decision</strong> et cliquez sur <strong>Allow</strong> pour imprimer ensuite sans aucune fenêtre.</li>
-                  </ol>
+                  <p className="text-[11px] leading-relaxed text-slate-600">
+                    Copiez <code className="font-mono font-semibold text-slate-800">override.crt</code> dans{' '}
+                    <code className="font-mono font-semibold text-slate-800">C:\Program Files\QZ Tray\</code> et ajoutez{' '}
+                    <code className="font-mono font-semibold text-slate-800">authcert.override=C:/Program Files/QZ Tray/override.crt</code> dans{' '}
+                    <code className="font-mono font-semibold text-slate-800">qz-tray.properties</code>.
+                  </p>
                 </div>
-              )}
+              </details>
 
               {testNotice && (
                 <p
@@ -619,16 +679,31 @@ export function KitchenDispatchModal({
             </div>
           )}
 
-          {/* Quick notice if QZ Tray is not connected yet (lets user reconnect in 1 click for silent direct print) */}
+          {/* Quick notice if neither Local Bridge nor QZ Tray is connected yet */}
           {!directModeActive && !probingQz && !showConfig && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/80 px-3.5 py-2.5 text-xs text-amber-950">
               <span>
-                <strong>QZ Tray non connecté</strong> — lancez QZ Tray pour imprimer automatiquement vers chaque imprimante sans boîte de dialogue.
+                <strong>Pont d’impression local non démarré</strong> — lancez le pont Windows (sans QZ Tray) pour imprimer automatiquement vers chaque imprimante.
               </span>
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => void probePrinters(4000)}
+                  onClick={() => {
+                    downloadWindowsPrintBridge();
+                    setShowConfig(true);
+                    setTestNotice({
+                      ok: true,
+                      text: 'Fichier « StockLite-Pont-Impression.bat » téléchargé. Double-cliquez dessus puis cliquez sur Détecter.',
+                    });
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500 transition"
+                >
+                  <Download className="h-3 w-3" />
+                  Télécharger le pont
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void probePrinters(3500)}
                   className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 transition"
                 >
                   <RefreshCw className="h-3 w-3" />
@@ -740,8 +815,8 @@ export function KitchenDispatchModal({
                       )}
                     </div>
 
-                    {/* Inline direct OS printer selector per station when QZ Tray is connected */}
-                    {qzConnected && osPrinters.length > 0 && !isSent && (
+                    {/* Inline direct OS printer selector per station (Local Bridge or QZ Tray) */}
+                    {hasLivePrinters && !isSent && (
                       <div
                         className={`mt-2.5 flex flex-wrap items-center gap-2 rounded-lg border px-2.5 py-2 text-xs ${
                           resolvedTarget
@@ -869,7 +944,7 @@ export function KitchenDispatchModal({
                     )}
                   </div>
 
-                  {qzConnected && osPrinters.length > 0 && !unassignedSent && (
+                  {hasLivePrinters && !unassignedSent && (
                     <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50/60 px-2.5 py-2 text-xs">
                       <span className="shrink-0 text-[11px] font-semibold text-emerald-800">
                         Imprimante Windows :

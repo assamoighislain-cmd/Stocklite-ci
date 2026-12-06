@@ -14,7 +14,7 @@ import { fmtQty } from '../lib/format';
 import { translateError } from '../lib/translateError';
 import { supabase } from '../lib/supabase';
 import { isPriceTypeForLocation } from '../lib/priceTypeLocations';
-import { connectQzTray, listOsPrinters } from '../lib/directPrint';
+import { connectQzTray, getDirectPrintConfig, listOsPrinters, probeLocalBridge } from '../lib/directPrint';
 
 interface ProductsPageProps {
   products: Product[];
@@ -1033,11 +1033,18 @@ function FamilyForm({ initial, families, onSubmit, onClose }: {
 
   useEffect(() => {
     let active = true;
-    void connectQzTray(2500).then(async ok => {
+    void (async () => {
+      const bridge = await probeLocalBridge(getDirectPrintConfig().bridgeUrl, 1500);
+      if (!active) return;
+      if (bridge.ok && bridge.printers.length > 0) {
+        setOsPrinters(bridge.printers);
+        return;
+      }
+      const ok = await connectQzTray(2500);
       if (!ok || !active) return;
       const list = await listOsPrinters();
       if (active && list.length > 0) setOsPrinters(list);
-    });
+    })();
     return () => {
       active = false;
     };

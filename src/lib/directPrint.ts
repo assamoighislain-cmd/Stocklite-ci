@@ -1,7 +1,17 @@
 import qz from 'qz-tray';
 import { downloadQzOverrideCert, getOrCreateQzIdentity } from './qzCert';
+import {
+  DEFAULT_LOCAL_BRIDGE_ORIGIN,
+  DEFAULT_LOCAL_BRIDGE_PRINT_URL,
+  downloadWindowsPrintBridge,
+} from './localBridgeGenerator';
 
-export { downloadQzOverrideCert };
+export {
+  DEFAULT_LOCAL_BRIDGE_ORIGIN,
+  DEFAULT_LOCAL_BRIDGE_PRINT_URL,
+  downloadQzOverrideCert,
+  downloadWindowsPrintBridge,
+};
 
 /* ═══════════════════════════════════════════════════════════════════════
    IMPRESSION DIRECTE 80mm VERS IMPRIMANTES RESPECTIVES (QZ TRAY / BRIDGE)
@@ -158,6 +168,85 @@ export async function listOsPrinters(): Promise<string[]> {
     return [];
   } catch {
     return [];
+  }
+}
+
+export interface LocalBridgeProbeResult {
+  ok: boolean;
+  baseUrl: string;
+  printUrl: string;
+  printers: string[];
+  defaultPrinter: string | null;
+}
+
+function resolveBridgeEndpoints(configuredUrl?: string): { baseUrl: string; printUrl: string } {
+  const raw = (configuredUrl ?? '').trim();
+  if (!raw) {
+    return {
+      baseUrl: DEFAULT_LOCAL_BRIDGE_ORIGIN,
+      printUrl: DEFAULT_LOCAL_BRIDGE_PRINT_URL,
+    };
+  }
+  try {
+    const parsed = new URL(raw);
+    const origin = parsed.origin;
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    const printUrl = cleanPath && cleanPath !== '/' ? `${origin}${cleanPath}` : `${origin}/print`;
+    const baseUrl = cleanPath.endsWith('/print')
+      ? `${origin}${cleanPath.slice(0, -'/print'.length)}`
+      : origin;
+    return { baseUrl, printUrl };
+  } catch {
+    return {
+      baseUrl: DEFAULT_LOCAL_BRIDGE_ORIGIN,
+      printUrl: DEFAULT_LOCAL_BRIDGE_PRINT_URL,
+    };
+  }
+}
+
+/**
+ * Probes the StockLite Windows local print bridge (either the configured URL or
+ * automatically `http://127.0.0.1:9100`) and retrieves the live Windows printers list.
+ * Never throws; resolves to `{ ok: false, ... }` if the bridge is not running.
+ */
+export async function probeLocalBridge(
+  configuredUrl?: string,
+  timeoutMs = 1800,
+): Promise<LocalBridgeProbeResult> {
+  const { baseUrl, printUrl } = resolveBridgeEndpoints(configuredUrl);
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${baseUrl}/printers`, {
+      method: 'GET',
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      return { ok: false, baseUrl, printUrl, printers: [], defaultPrinter: null };
+    }
+    const data = (await res.json()) as {
+      ok?: boolean;
+      printers?: unknown;
+      defaultPrinter?: unknown;
+    };
+    const printers = Array.isArray(data?.printers)
+      ? data.printers.filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+      : [];
+    const defaultPrinter =
+      typeof data?.defaultPrinter === 'string' && data.defaultPrinter.trim()
+        ? data.defaultPrinter.trim()
+        : null;
+    return {
+      ok: Boolean(data?.ok !== false),
+      baseUrl,
+      printUrl,
+      printers,
+      defaultPrinter,
+    };
+  } catch {
+    return { ok: false, baseUrl, printUrl, printers: [], defaultPrinter: null };
+  } finally {
+    window.clearTimeout(timer);
   }
 }
 
@@ -671,8 +760,9 @@ export async function printTestTicket80mm(osPrinterName: string, config: DirectP
   });
   const html = `<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8"><style>@page{size:80mm 120mm;margin:0}body{width:80mm;margin:0;padding:3mm;font-family:'Courier New',monospace;font-size:13px;color:#000;background:#fff;text-align:center}.box{border:2px solid #000;padding:6px;font-weight:900;font-size:16px;text-transform:uppercase}</style></head><body><div class="box">${osPrinterName.replace(/[<>&"]/g, '')}</div><p style="margin-top:8px;font-weight:700">TEST IMPRESSION DIRECTE 80MM</p><p>${nowStr}</p></body></html>`;
 
-  if (config.bridgeUrl) {
-    await printViaLocalBridge(config.bridgeUrl, osPrinterName, {
+  const bridge = await probeLocalBridge(config.bridgeUrl, 1500);
+  if (bridge.ok || config.bridgeUrl) {
+    await printViaLocalBridge(bridge.ok ? bridge.printUrl : config.bridgeUrl, osPrinterName, {
       format: config.format,
       escposBase64,
       html,
@@ -863,6 +953,23 @@ export async function tryPrintCashReceiptDirect80mm(options: {
 }): Promise<boolean> {
   const config = getDirectPrintConfig();
 
+  const bridge = await probeLocalBridge(config.bridgeUrl, 1500);
+  if (bridge.ok) {
+    const target =
+      resolveTargetOsPrinter('__default', 'CAISSE', bridge.printers, config, bridge.defaultPrinter) ??
+      bridge.defaultPrinter ??
+      bridge.printers[0] ??
+      config.defaultPrinter ??
+      '__default';
+    await printViaLocalBridge(bridge.printUrl, target, {
+      format: config.format,
+      escposBase64: options.escposBase64,
+      html: options.html,
+      jobName: options.jobName,
+    });
+    return true;
+  }
+
   if (config.bridgeUrl) {
     const target = config.defaultPrinter || 'CAISSE';
     await printViaLocalBridge(config.bridgeUrl, target, {
@@ -874,13 +981,11 @@ export async function tryPrintCashReceiptDirect80mm(options: {
     return true;
   }
 
-  const qzReady = isQzConnected() || (await connectQzTray(800));
+  const qzReady = isQzConnected() || (await connectQzTray(2500));
   if (!qzReady) return false;
 
-  const [osPrinters, osDefault] = await Promise.all([
-    listOsPrinters(),
-    getOsDefaultPrinter(),
-  ]);
+  const osPrinters = await listOsPrinters();
+  const osDefault = await getOsDefaultPrinter();
   const target =
     resolveTargetOsPrinter('__default', 'CAISSE', osPrinters, config, osDefault) ??
     osDefault ??

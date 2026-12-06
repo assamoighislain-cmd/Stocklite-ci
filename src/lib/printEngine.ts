@@ -157,7 +157,7 @@ const PRINT_ONLY_SCREEN_CSS = `
       width: 210mm;
       padding: 10mm 10mm 12mm 10mm;
     }
-    .doc-page.receipt {
+    .doc-page.receipt:not(.pos80-sheet) {
       width: 80mm;
       padding: 4mm 4mm 8mm;
     }
@@ -421,7 +421,9 @@ export function printInIframeAsync(html: string): Promise<void> {
       .map(el => el.textContent ?? '')
       .join('\n');
 
-    const isReceipt = /80mm/i.test(rawCss) || Boolean(parsed.querySelector('.doc-page.receipt'));
+    const isPos80Sheet = Boolean(parsed.querySelector('.pos80-sheet'));
+    const isReceipt =
+      isPos80Sheet || /80mm/i.test(rawCss) || Boolean(parsed.querySelector('.doc-page.receipt'));
 
     // Remove style, script, and screen-only controls from body before cloning into print root
     parsed.body.querySelectorAll('style, script, .doc-screen-only').forEach(el => el.remove());
@@ -444,6 +446,7 @@ export function printInIframeAsync(html: string): Promise<void> {
       : extractedPageRule || '@page { size: A4; margin: 14mm 12mm 16mm 12mm; }';
 
     const scopedDocCss = scopePrintCss(cleanedCss, `#${DIRECT_PRINT_ROOT_ID}`);
+    const receiptRootPadding = isPos80Sheet ? '0' : '2mm 4mm 5mm';
 
     const buildPrintStyle = (resolvedPageRule: string): string => `
 #${DIRECT_PRINT_ROOT_ID} {
@@ -458,13 +461,13 @@ ${scopedDocCss}
   width: 80mm !important;
   max-width: 80mm !important;
   margin: 0 !important;
-  padding: 2mm 3mm 5mm !important;
+  padding: ${receiptRootPadding} !important;
   background: #ffffff !important;
   box-sizing: border-box !important;
   visibility: hidden !important;
   pointer-events: none !important;
 }
-#${DIRECT_PRINT_ROOT_ID}[data-measuring="true"] .doc-page.receipt {
+#${DIRECT_PRINT_ROOT_ID}[data-measuring="true"] .doc-page.receipt:not(.pos80-sheet) {
   width: 100% !important;
   max-width: 80mm !important;
   margin: 0 !important;
@@ -499,11 +502,11 @@ ${resolvedPageRule}
     width: ${isReceipt ? '80mm' : '100%'} !important;
     max-width: ${isReceipt ? '80mm' : 'none'} !important;
     margin: 0 !important;
-    padding: ${isReceipt ? '2mm 3mm 5mm' : '0'} !important;
+    padding: ${isReceipt ? receiptRootPadding : '0'} !important;
     background: #ffffff !important;
     box-sizing: border-box !important;
   }
-  #${DIRECT_PRINT_ROOT_ID} .doc-page.receipt {
+  #${DIRECT_PRINT_ROOT_ID} .doc-page.receipt:not(.pos80-sheet) {
     width: 100% !important;
     max-width: 80mm !important;
     margin: 0 !important;

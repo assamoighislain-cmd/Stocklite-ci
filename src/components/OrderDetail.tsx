@@ -27,12 +27,11 @@ import type { Route } from '../App';
 import type { CaisseWithUser } from '../hooks/useCaisses';
 import { getPosSalePaymentStatus, type TenderInput } from '../hooks/usePosSales';
 import { exportHtmlToPdf } from '../lib/pdf';
-import { printInIframeAsync, wrapDocument } from '../lib/printEngine';
+import { printInIframeAsync } from '../lib/printEngine';
+import { buildOrderPos80mmBundle } from '../lib/pos80mmEngine';
 import { resolveItemRouting } from '../lib/orderKitchenPrint';
 import {
-  buildEscPos80mmOrderSlipBase64,
   connectQzTray,
-  getDirectPrintConfig,
   isQzConnected,
   tryPrintCashReceiptDirect80mm,
 } from '../lib/directPrint';
@@ -75,112 +74,12 @@ function fmt(n: number) {
     .replace(/[\u202F\u00A0]/g, ' ');
 }
 
-function esc(str: string | null | undefined): string {
-  return String(str ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
 const STATUS_STYLES: Record<string, string> = {
   brouillon: 'bg-gray-100 text-gray-600 ring-gray-200',
   validee: 'bg-blue-50 text-blue-700 ring-blue-200',
   convertie: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
   annulee: 'bg-red-50 text-red-600 ring-red-200',
 };
-
-// ── Bon de commande 80mm (pure white background, thermal format) ──
-function buildOrderCustomerTicketBody(order: Order, settings: CompanySettings | null): string {
-  const date = new Date(order.date).toLocaleDateString('fr-FR', {
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-  });
-  const cur = settings?.currency ?? 'FCFA';
-
-  const itemsHtml = (order.items ?? [])
-    .map(
-      i => `
-      <tr>
-        <td class="qty">${esc(String(i.quantity))}</td>
-        <td class="desc">${esc(i.description)}</td>
-        <td class="pu">${esc(fmt(i.unit_price))}</td>
-        <td class="amt">${esc(fmt(i.total))}</td>
-      </tr>
-    `,
-    )
-    .join('');
-
-  return `
-    <div class="company">${esc(settings?.name ?? 'MON ENTREPRISE')}</div>
-    ${settings?.address ? `<div class="company-sub">${esc(settings.address)}${settings.city ? ', ' + esc(settings.city) : ''}</div>` : ''}
-    ${settings?.phone ? `<div class="company-sub">Tél : ${esc(settings.phone)}</div>` : ''}
-
-    <hr class="sep-solid" />
-
-    <div class="title">Bon de commande</div>
-    <div class="meta"><strong>${esc(order.order_number)}</strong> · ${esc(date)}</div>
-    <div class="meta">Statut : <strong>${esc(ORDER_STATUS_LABELS[order.status].toUpperCase())}</strong></div>
-    ${order.customer ? `<div class="customer">Client : ${esc(order.customer.name)}</div>` : ''}
-    ${order.commercial ? `<div class="meta">Serveur / Comm. : ${esc(order.commercial.name)}</div>` : ''}
-    ${order.contact_name ? `<div class="meta">Contact : ${esc(order.contact_name)}${order.contact_phone ? ' · ' + esc(order.contact_phone) : ''}</div>` : ''}
-
-    <hr class="sep-solid" />
-
-    <table>
-      <tr class="items-header">
-        <td class="qty">Qté</td>
-        <td class="desc">Article</td>
-        <td class="pu">P.U.</td>
-        <td class="amt">Total</td>
-      </tr>
-      ${itemsHtml}
-    </table>
-
-    <hr class="sep" />
-
-    <table class="totals">
-      <tr><td class="label">Sous-total HT</td><td class="val"><span class="amt-num">${esc(fmt(order.subtotal))}</span><span class="amt-cur">${esc(cur)}</span></td></tr>
-      ${order.tax_rate > 0 ? `<tr><td class="label">TVA (${esc(String(order.tax_rate))}%)</td><td class="val"><span class="amt-num">${esc(fmt(order.tax_amount))}</span><span class="amt-cur">${esc(cur)}</span></td></tr>` : ''}
-      <tr><td class="label big">TOTAL TTC</td><td class="val big"><span class="amt-num">${esc(fmt(order.total))}</span><span class="amt-cur">${esc(cur)}</span></td></tr>
-    </table>
-
-    ${order.notes ? `<hr class="sep" /><p class="notes"><b>Notes :</b> ${esc(order.notes)}</p>` : ''}
-    <hr class="sep" />
-    <div class="footer">${esc(settings?.invoice_footer || settings?.name || '')}</div>
-  `;
-}
-
-const CUSTOMER_TICKET_CSS = `
-  @page { size: 80mm 200mm; margin: 0; }
-  * { margin: 0; padding: 0; box-sizing: border-box; }
-  html, body { font-family: 'Courier New', Courier, monospace; font-size: 12px; color: #000000; background: #ffffff !important; line-height: 1.35; width: 80mm; max-width: 80mm; }
-  .doc-page.receipt { width: 100% !important; max-width: 80mm !important; padding: 0 !important; margin: 0 !important; }
-  .company { text-align: center; font-weight: 900; font-size: 14.5px; letter-spacing: 0.6px; text-transform: uppercase; color: #000000; }
-  .company-sub { text-align: center; font-size: 10.5px; font-weight: 700; color: #111111; margin-top: 1px; }
-  .title   { text-align: center; font-weight: 900; font-size: 13.5px; letter-spacing: 1px; text-transform: uppercase; margin-top: 2px; color: #000000; }
-  .meta    { text-align: center; font-size: 11px; font-weight: 700; color: #111111; margin-top: 2px; }
-  .customer{ font-size: 12px; text-align: center; font-weight: 800; color: #000000; margin-top: 3px; }
-  .sep       { border: none; border-top: 1px dashed #000000; margin: 5px 0; }
-  .sep-solid { border: none; border-top: 2px solid #000000; margin: 5px 0; }
-  table { width: 100%; border-collapse: collapse; background: #ffffff !important; }
-  td { padding: 2.5px 2px; vertical-align: top; font-size: 11.5px; font-weight: 700; background: #ffffff !important; color: #000000; }
-  .items-header td { font-weight: 900; font-size: 10px; text-transform: uppercase; border-bottom: 1.5px solid #000000; padding-bottom: 3px; }
-  .qty  { width: 11%; text-align: center; }
-  .desc { width: 45%; }
-  .pu   { width: 21%; text-align: right; white-space: nowrap; }
-  .amt  { width: 23%; text-align: right; white-space: nowrap; }
-  .totals { margin-top: 4px; }
-  .totals td { padding: 2px 2px; }
-  .totals .label { text-align: left; }
-  .totals .val   { text-align: right; font-weight: 700; white-space: nowrap; }
-  .totals .big   { font-weight: 900; font-size: 14px; border-top: 1px solid #000000; padding-top: 4px; }
-  .amt-num { display: inline-block; }
-  .amt-cur { display: inline-block; margin-left: 4px; font-size: 10.5px; }
-  .notes { font-size: 11px; color: #111111; }
-  .footer { text-align: center; font-size: 10px; font-weight: 700; color: #222222; margin-top: 6px; }
-`;
 
 export function OrderDetail({
   orderId,
@@ -315,73 +214,31 @@ export function OrderDetail({
     setShowConvertModal(true);
   }
 
-  const customerTicketHtml = useMemo(() => {
-    if (!order) return '';
-    return wrapDocument(buildOrderCustomerTicketBody(order, settings), {
-      format: 'receipt',
-      printOnly: true,
-      title: `Ticket client ${order.order_number}`,
-      extraStyle: CUSTOMER_TICKET_CSS,
-    });
-  }, [order, settings]);
+  const pos80mmBundle = useMemo(() => {
+    if (!order) return null;
+    return buildOrderPos80mmBundle(order, settings, products);
+  }, [order, settings, products]);
 
   async function printCustomerCopy() {
-    if (!order || !customerTicketHtml || printingBon) return;
+    if (!order || !pos80mmBundle || printingBon) return;
     setPdfError(null);
     setPrintingBon(true);
     try {
-      const hasDirectChannel = isQzConnected() || Boolean(getDirectPrintConfig().bridgeUrl);
-      if (hasDirectChannel) {
-        const cur = settings?.currency ?? 'FCFA';
-        const dateStr = new Date(order.date).toLocaleDateString('fr-FR', {
-          day: '2-digit',
-          month: '2-digit',
-          year: 'numeric',
+      try {
+        const sentDirect = await tryPrintCashReceiptDirect80mm({
+          escposBase64: pos80mmBundle.escposBase64,
+          html: pos80mmBundle.html,
+          jobName: pos80mmBundle.jobName,
         });
-        const escposBase64 = buildEscPos80mmOrderSlipBase64({
-          companyName: settings?.name ?? 'MON ENTREPRISE',
-          companyAddress: settings?.address
-            ? `${settings.address}${settings.city ? ', ' + settings.city : ''}`
-            : settings?.city ?? null,
-          companyPhone: settings?.phone ?? null,
-          orderNumber: order.order_number,
-          dateStr,
-          statusLabel: ORDER_STATUS_LABELS[order.status],
-          customerName: order.customer?.name ?? null,
-          commercialName: order.commercial?.name ?? null,
-          contactLine: order.contact_name
-            ? `${order.contact_name}${order.contact_phone ? ' - ' + order.contact_phone : ''}`
-            : null,
-          currency: cur,
-          items: (order.items ?? []).map(i => ({
-            quantity: String(i.quantity),
-            description: i.description,
-            unitPrice: fmt(i.unit_price),
-            total: fmt(i.total),
-          })),
-          subtotal: fmt(order.subtotal),
-          taxLabel: order.tax_rate > 0 ? `TVA (${order.tax_rate}%)` : null,
-          taxAmount: order.tax_rate > 0 ? fmt(order.tax_amount) : null,
-          totalTtc: fmt(order.total),
-          notes: order.notes ?? null,
-          footer: settings?.invoice_footer || settings?.name || null,
-        });
-        try {
-          const sentDirect = await tryPrintCashReceiptDirect80mm({
-            escposBase64,
-            html: customerTicketHtml,
-            jobName: `Bon 80mm ${order.order_number}`,
-          });
-          if (sentDirect) {
-            onNavigate({ page: 'orders' });
-            return;
-          }
-        } catch {
-          // Fall back seamlessly to direct 80mm browser print
+        if (sentDirect) {
+          onNavigate({ page: 'orders' });
+          return;
         }
+      } catch {
+        // Fall back seamlessly to direct POS 80mm browser print
       }
 
-      await printInIframeAsync(customerTicketHtml);
+      await printInIframeAsync(pos80mmBundle.html);
       onNavigate({ page: 'orders' });
     } finally {
       setPrintingBon(false);
@@ -425,13 +282,13 @@ export function OrderDetail({
   }
 
   async function exportOrderPdf() {
-    if (!order || !customerTicketHtml) return;
+    if (!order || !pos80mmBundle) return;
     setPdfSaving(true);
     setPdfError(null);
     try {
-      await exportHtmlToPdf(customerTicketHtml, `bon_commande_${order.order_number}.pdf`, 'receipt');
+      await exportHtmlToPdf(pos80mmBundle.html, `bon_commande_${order.order_number}.pdf`, 'receipt');
     } catch (err) {
-      setPdfError(err instanceof Error ? err.message : 'Erreur lors de la génération du PDF 80mm.');
+      setPdfError(err instanceof Error ? err.message : 'Erreur lors de la génération du PDF POS 80mm.');
     } finally {
       setPdfSaving(false);
     }
@@ -516,7 +373,7 @@ export function OrderDetail({
             onClick={() => void printCustomerCopy()}
             disabled={printingBon}
             className="flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 transition disabled:opacity-50"
-            title="Imprimer directement le bon de commande au format 80mm"
+            title="Imprimer directement le bon de commande au format POS 80mm"
           >
             {printingBon ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Printer className="h-3.5 w-3.5" />}
             Bon 80mm
