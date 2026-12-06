@@ -126,6 +126,20 @@ export default function AdminUsersPage({ currentUserId, tenantId }: Props) {
     finally { setBusy(null); }
   }
 
+  async function handleDeleteLocation(loc: SalesLocation) {
+    setBusy(loc.id);
+    setError('');
+    try {
+      await removeLocation(loc.id);
+      setConfirmLoc(null);
+    } catch (e: unknown) {
+      setError(e instanceof Error ? translateError(e.message) : 'Impossible de supprimer ce point de vente.');
+      setConfirmLoc(null);
+    } finally {
+      setBusy(null);
+    }
+  }
+
   useEffect(() => { fetchUsers(); }, [fetchUsers]);
 
   async function handleStatus(u: UserProfile, status: UserStatus) {
@@ -193,7 +207,7 @@ export default function AdminUsersPage({ currentUserId, tenantId }: Props) {
       </div>
 
       {error && (
-        <div className="px-4 py-3 bg-red-500/10 border border-red-500/30 rounded-lg text-red-400 text-sm">{error}</div>
+        <div className="px-4 py-3 bg-red-50 border border-red-200 rounded-lg text-red-700 text-sm font-medium">{error}</div>
       )}
 
       {/* ── Users tab ── */}
@@ -269,17 +283,44 @@ export default function AdminUsersPage({ currentUserId, tenantId }: Props) {
                           </span>
                         </div>
                       </div>
-                      <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition">
-                        <button onClick={() => setLocationModal(loc)} className="rounded p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-700">
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setLocationModal(loc)}
+                          disabled={busy === loc.id}
+                          className="rounded p-1.5 text-gray-500 hover:bg-gray-100 hover:text-gray-800 transition disabled:opacity-40"
+                          title="Modifier ce point de vente"
+                        >
                           <Pencil className="h-4 w-4" />
                         </button>
                         {confirmLoc === loc.id ? (
                           <div className="flex items-center gap-1">
-                            <button onClick={() => removeLocation(loc.id).then(() => setConfirmLoc(null))} className="rounded px-2 py-1 text-xs text-red-400 ring-1 ring-red-800 hover:bg-red-50">Suppr.</button>
-                            <button onClick={() => setConfirmLoc(null)} className="text-xs text-gray-400 px-1">×</button>
+                            <button
+                              type="button"
+                              disabled={busy === loc.id}
+                              onClick={() => void handleDeleteLocation(loc)}
+                              className="rounded bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-500 disabled:opacity-50 transition"
+                            >
+                              {busy === loc.id ? 'Suppression…' : 'Confirmer'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy === loc.id}
+                              onClick={() => setConfirmLoc(null)}
+                              className="rounded border border-gray-200 px-1.5 py-1 text-xs text-gray-500 hover:bg-gray-100"
+                              title="Annuler"
+                            >
+                              ×
+                            </button>
                           </div>
                         ) : (
-                          <button onClick={() => setConfirmLoc(loc.id)} className="rounded p-1.5 text-gray-400 hover:bg-red-50 hover:text-red-400">
+                          <button
+                            type="button"
+                            disabled={busy === loc.id}
+                            onClick={() => { setError(''); setConfirmLoc(loc.id); }}
+                            className="rounded p-1.5 text-gray-500 hover:bg-red-50 hover:text-red-600 transition disabled:opacity-40"
+                            title="Supprimer ce point de vente"
+                          >
                             <Trash2 className="h-4 w-4" />
                           </button>
                         )}
