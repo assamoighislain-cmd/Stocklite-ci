@@ -415,7 +415,13 @@ export function KitchenDispatchModal({
               ) : (
                 <Settings2 className="h-3.5 w-3.5" />
               )}
-              <span>{directModeActive ? 'Direct 80mm' : 'Imprimantes'}</span>
+              <span>
+                {bridgeConnected
+                  ? 'Pont local 80mm'
+                  : qzConnected
+                    ? 'QZ Tray / Pont'
+                    : 'Pont / Imprimantes'}
+              </span>
             </button>
             <button
               type="button"

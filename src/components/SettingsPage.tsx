@@ -1,9 +1,17 @@
-import { useState, useRef, useEffect } from 'react';
-import { Save, Upload, Loader2, X, ShieldCheck, Calendar, AlertTriangle, FileText, Plus, Trash2, Check } from 'lucide-react';
+import { useState, useRef, useEffect, useCallback } from 'react';
+import { Save, Upload, Loader2, X, ShieldCheck, Calendar, AlertTriangle, FileText, Plus, Trash2, Check, Printer, Download, RefreshCw, Zap, CheckCircle2 } from 'lucide-react';
 import type { CompanySettings, SalesContract } from '../types';
 import { supabase } from '../lib/supabase';
 import { translateError } from '../lib/translateError';
 import { useSalesContracts } from '../hooks/useSalesContracts';
+import {
+  downloadWindowsPrintBridge,
+  getDirectPrintConfig,
+  printTestTicket80mm,
+  probeLocalBridge,
+  saveDirectPrintConfig,
+  type DirectPrintConfig,
+} from '../lib/directPrint';
 
 const CURRENCIES = [
   { value: 'FCFA', label: 'FCFA — Franc CFA' },
@@ -120,8 +128,11 @@ export function SettingsPage({ settings, onSave, tenantId, activeContract }: Set
     <div className="max-w-xl space-y-5">
       <div>
         <h1 className="text-lg font-bold text-gray-900">Paramètres</h1>
-        <p className="text-sm text-gray-400">Informations entreprise — apparaissent sur vos factures et tickets</p>
+        <p className="text-sm text-gray-400">Informations entreprise, imprimantes 80 mm et documents</p>
       </div>
+
+      {/* Windows Local Print Bridge (zero QZ Tray, immediately visible in Paramètres) */}
+      <LocalPrintBridgeSection />
 
       <form onSubmit={submit} className="rounded-xl border border-gray-200 bg-white p-5 space-y-4">
         {/* Logo upload */}
@@ -308,6 +319,167 @@ export function SettingsPage({ settings, onSave, tenantId, activeContract }: Set
       {/* Sales Contract Management */}
       <SalesContractSection tenantId={tenantId} activeContract={activeContract} />
 
+    </div>
+  );
+}
+
+function LocalPrintBridgeSection() {
+  const [config, setConfig] = useState<DirectPrintConfig>(() => getDirectPrintConfig());
+  const [checking, setChecking] = useState(false);
+  const [connected, setConnected] = useState(false);
+  const [printers, setPrinters] = useState<string[]>([]);
+  const [defaultOsPrinter, setDefaultOsPrinter] = useState<string | null>(null);
+  const [testing, setTesting] = useState(false);
+  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const checkBridge = useCallback(async (urlOverride?: string) => {
+    setChecking(true);
+    try {
+      const res = await probeLocalBridge(urlOverride ?? getDirectPrintConfig().bridgeUrl, 2000);
+      setConnected(res.ok);
+      setPrinters(res.printers);
+      setDefaultOsPrinter(res.defaultPrinter);
+    } finally {
+      setChecking(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void checkBridge();
+  }, [checkBridge]);
+
+  function updateConfig(updater: (prev: DirectPrintConfig) => DirectPrintConfig) {
+    setConfig(prev => saveDirectPrintConfig(updater(prev)));
+  }
+
+  async function handleTest() {
+    const target = config.defaultPrinter || defaultOsPrinter || printers[0];
+    if (!target) return;
+    setTesting(true);
+    setNotice(null);
+    try {
+      await printTestTicket80mm(target, config);
+      setNotice({ ok: true, text: `Ticket test 80 mm envoyé directement vers « ${target} ».` });
+    } catch (e) {
+      setNotice({ ok: false, text: e instanceof Error ? e.message : 'Erreur lors du test d’impression.' });
+    } finally {
+      setTesting(false);
+    }
+  }
+
+  return (
+    <div className="rounded-xl border border-emerald-200 bg-white p-5 space-y-4 shadow-xs">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex items-start gap-2.5">
+          <span className="mt-0.5 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200">
+            <Printer className="h-4.5 w-4.5" />
+          </span>
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-sm font-bold text-gray-900">
+                Pont d’impression local Windows (80 mm)
+              </h2>
+              {connected ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
+                  <CheckCircle2 className="h-3 w-3" />
+                  Connecté · {printers.length} imprimante{printers.length > 1 ? 's' : ''}
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600">
+                  Non démarré
+                </span>
+              )}
+            </div>
+            <p className="mt-0.5 text-xs text-gray-500">
+              Impression directe automatique vers vos imprimantes Windows (Bar, Cuisine, Caisse) sans QZ Tray et sans certificat.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => {
+            downloadWindowsPrintBridge();
+            setNotice({
+              ok: true,
+              text: 'Fichier « StockLite-Pont-Impression.bat » téléchargé. Double-cliquez dessus sur votre PC Windows, puis cliquez sur « Détecter ».',
+            });
+          }}
+          className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-500 active:scale-95 transition"
+        >
+          <Download className="h-4 w-4" />
+          Télécharger le pont Windows (.bat)
+        </button>
+        <button
+          type="button"
+          disabled={checking}
+          onClick={() => void checkBridge(config.bridgeUrl)}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 transition disabled:opacity-50"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${checking ? 'animate-spin' : ''}`} />
+          Détecter
+        </button>
+      </div>
+
+      <ol className="list-decimal pl-4 space-y-1 text-xs text-gray-600 bg-emerald-50/50 border border-emerald-100 rounded-lg p-3">
+        <li>
+          Cliquez sur <strong>Télécharger le pont Windows (.bat)</strong> pour récupérer <strong>StockLite-Pont-Impression.bat</strong>.
+        </li>
+        <li>
+          Double-cliquez sur le fichier téléchargé sur votre PC Windows (aucun Java, aucun certificat, aucun droit administrateur requis).
+        </li>
+        <li>
+          Cliquez sur <strong>Détecter</strong> : vos imprimantes Windows apparaissent automatiquement et tous vos bons / reçus 80 mm s’impriment directement.
+        </li>
+      </ol>
+
+      {connected && printers.length > 0 && (
+        <div className="space-y-3 border-t border-gray-100 pt-3">
+          <div>
+            <label className="label">Imprimante par défaut (Caisse / Bon 80 mm)</label>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                className="input flex-1 min-w-[200px]"
+                value={config.defaultPrinter || defaultOsPrinter || ''}
+                onChange={e => updateConfig(c => ({ ...c, defaultPrinter: e.target.value }))}
+              >
+                <option value="">— Imprimante Windows par défaut —</option>
+                {printers.map(p => (
+                  <option key={p} value={p}>{p}</option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={testing}
+                onClick={() => void handleTest()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition disabled:opacity-50"
+              >
+                <Zap className="h-3.5 w-3.5" />
+                {testing ? 'Test…' : 'Tester (80 mm)'}
+              </button>
+            </div>
+          </div>
+
+          <div className="text-[11px] text-gray-500">
+            Imprimantes détectées :{' '}
+            <span className="font-medium text-gray-700">{printers.join(' · ')}</span>
+          </div>
+        </div>
+      )}
+
+      {notice && (
+        <p
+          className={`rounded-lg px-3 py-2 text-xs font-medium ${
+            notice.ok
+              ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+              : 'bg-red-50 text-red-700 border border-red-200'
+          }`}
+        >
+          {notice.text}
+        </p>
+      )}
     </div>
   );
 }
