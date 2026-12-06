@@ -35,7 +35,7 @@ const DEFAULT_CONFIG: DirectPrintConfig = {
 };
 
 let securityInitialized = false;
-let connectInFlight: Promise<boolean> | null = null;
+let rawConnectPromise: Promise<boolean> | null = null;
 
 function ensureQzSecurity(): void {
   if (securityInitialized) return;
@@ -108,32 +108,40 @@ export function isQzConnected(): boolean {
 }
 
 /**
- * Attempts a fast, non-intrusive connection to the local QZ Tray agent.
+ * Attempts a reliable, race-free connection to the local QZ Tray agent.
+ * Reuses a single underlying `qz.websocket.connect` attempt so overlapping
+ * calls never fail with "The current connection attempt has not returned yet".
  * Resolves to `true` if connected, `false` otherwise (never throws).
  */
-export async function connectQzTray(timeoutMs = 1500): Promise<boolean> {
+export async function connectQzTray(timeoutMs = 4000): Promise<boolean> {
   if (isQzConnected()) return true;
-  if (connectInFlight) return connectInFlight;
 
   ensureQzSecurity();
 
-  connectInFlight = (async () => {
-    try {
-      await Promise.race([
-        qz.websocket.connect({ retries: 0, delay: 0 }),
-        new Promise<never>((_, reject) =>
-          window.setTimeout(() => reject(new Error('timeout')), timeoutMs),
-        ),
-      ]);
-      return isQzConnected();
-    } catch {
-      return false;
-    } finally {
-      connectInFlight = null;
-    }
-  })();
+  if (!rawConnectPromise) {
+    rawConnectPromise = (async () => {
+      try {
+        await qz.websocket.connect({ retries: 1, delay: 0.5 });
+        return isQzConnected();
+      } catch {
+        return isQzConnected();
+      } finally {
+        rawConnectPromise = null;
+      }
+    })();
+  }
 
-  return connectInFlight;
+  try {
+    const result = await Promise.race([
+      rawConnectPromise,
+      new Promise<boolean>(resolve =>
+        window.setTimeout(() => resolve(isQzConnected()), timeoutMs),
+      ),
+    ]);
+    return result || isQzConnected();
+  } catch {
+    return isQzConnected();
+  }
 }
 
 export async function listOsPrinters(): Promise<string[]> {
@@ -535,6 +543,8 @@ export function buildEscPos80mmTicketBase64(payload: EscPosTicketPayload): strin
 
 /**
  * Sends a single 80mm ticket directly to a specific OS printer via QZ Tray.
+ * In ESC/POS mode, automatically retries using QZ Tray 80mm HTML pixel mode
+ * if the target Windows driver rejects RAW commands.
  */
 export async function printViaQzTray(
   osPrinterName: string,
@@ -545,12 +555,12 @@ export async function printViaQzTray(
     jobName: string;
   },
 ): Promise<void> {
-  const connected = await connectQzTray(2500);
+  const connected = await connectQzTray(4000);
   if (!connected) {
     throw new Error('QZ Tray n’est pas démarré sur ce poste.');
   }
 
-  if (options.format === 'html') {
+  const sendHtml80mm = async () => {
     const cfg = qz.configs.create(osPrinterName, {
       size: { width: 80, height: null },
       units: 'mm',
@@ -567,11 +577,18 @@ export async function printViaQzTray(
         data: options.html,
       },
     ]);
-  } else {
-    const cfg = qz.configs.create(osPrinterName, {
-      jobName: options.jobName,
-    });
-    await qz.print(cfg, [
+  };
+
+  if (options.format === 'html') {
+    await sendHtml80mm();
+    return;
+  }
+
+  const rawCfg = qz.configs.create(osPrinterName, {
+    jobName: options.jobName,
+  });
+  try {
+    await qz.print(rawCfg, [
       {
         type: 'raw',
         format: 'command',
@@ -579,6 +596,14 @@ export async function printViaQzTray(
         data: options.escposBase64,
       },
     ]);
+  } catch (rawErr) {
+    // If the user explicitly blocked the request in QZ Tray, do not retry
+    const msg = rawErr instanceof Error ? rawErr.message : String(rawErr);
+    if (/denied|blocked|rejected|cancel/i.test(msg) || !isQzConnected()) {
+      throw rawErr;
+    }
+    // Some Windows GDI/XPS drivers reject RAW ESC/POS; fall back seamlessly to QZ Tray 80mm HTML
+    await sendHtml80mm();
   }
 }
 

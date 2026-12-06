@@ -611,7 +611,7 @@ function ReceiptManageBody({
   // Silently probe QZ Tray on mount so clicking Imprimer (80mm) stays synchronous when QZ Tray is not running
   useEffect(() => {
     if (!isQzConnected()) {
-      void connectQzTray(600);
+      void connectQzTray(2500);
     }
   }, []);
 

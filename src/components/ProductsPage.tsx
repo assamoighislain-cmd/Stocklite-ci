@@ -14,6 +14,7 @@ import { fmtQty } from '../lib/format';
 import { translateError } from '../lib/translateError';
 import { supabase } from '../lib/supabase';
 import { isPriceTypeForLocation } from '../lib/priceTypeLocations';
+import { connectQzTray, listOsPrinters } from '../lib/directPrint';
 
 interface ProductsPageProps {
   products: Product[];
@@ -1028,10 +1029,29 @@ function FamilyForm({ initial, families, onSubmit, onClose }: {
   const [printerName, setPrinterName] = useState(initial?.printer_name ?? '');
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
+  const [osPrinters, setOsPrinters] = useState<string[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    void connectQzTray(2500).then(async ok => {
+      if (!ok || !active) return;
+      const list = await listOsPrinters();
+      if (active && list.length > 0) setOsPrinters(list);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const knownPrinters = useMemo(
-    () => Array.from(new Set(families.map(f => f.printer_name).filter((p): p is string => !!p))).sort(),
-    [families],
+    () =>
+      Array.from(
+        new Set([
+          ...osPrinters,
+          ...families.map(f => f.printer_name).filter((p): p is string => !!p),
+        ]),
+      ).sort(),
+    [families, osPrinters],
   );
 
   async function submit(e: React.FormEvent) {

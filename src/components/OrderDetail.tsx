@@ -232,7 +232,7 @@ export function OrderDetail({
 
   useEffect(() => {
     if (!isQzConnected()) {
-      void connectQzTray(600);
+      void connectQzTray(2500);
     }
   }, []);
 

@@ -103,16 +103,14 @@ export function KitchenDispatchModal({
   const [testingPrinter, setTestingPrinter] = useState<string | null>(null);
   const [testNotice, setTestNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
-  const probePrinters = useCallback(async (timeoutMs = 3500) => {
+  const probePrinters = useCallback(async (timeoutMs = 4000) => {
     setProbingQz(true);
     try {
       const ok = await connectQzTray(timeoutMs);
       setQzConnected(ok);
       if (ok) {
-        const [printers, defPrinter] = await Promise.all([
-          listOsPrinters(),
-          getOsDefaultPrinter(),
-        ]);
+        const printers = await listOsPrinters();
+        const defPrinter = await getOsDefaultPrinter();
         setOsPrinters(printers);
         setOsDefaultPrinter(defPrinter);
         return { ok: true, printers, defPrinter };
@@ -126,7 +124,7 @@ export function KitchenDispatchModal({
   }, []);
 
   useEffect(() => {
-    void probePrinters(3500);
+    void probePrinters(4000);
   }, [probePrinters]);
 
   const allItems = order.items ?? [];
@@ -621,6 +619,32 @@ export function KitchenDispatchModal({
             </div>
           )}
 
+          {/* Quick notice if QZ Tray is not connected yet (lets user reconnect in 1 click for silent direct print) */}
+          {!directModeActive && !probingQz && !showConfig && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/80 px-3.5 py-2.5 text-xs text-amber-950">
+              <span>
+                <strong>QZ Tray non connecté</strong> — lancez QZ Tray pour imprimer automatiquement vers chaque imprimante sans boîte de dialogue.
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void probePrinters(4000)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 transition"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  Détecter
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowConfig(true)}
+                  className="rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-500 transition"
+                >
+                  Configurer
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Active sequential progress banner */}
           {activeProgress && (
             <div className="flex items-center gap-2.5 rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-xs text-blue-900">
@@ -844,6 +868,35 @@ export function KitchenDispatchModal({
                       </button>
                     )}
                   </div>
+
+                  {qzConnected && osPrinters.length > 0 && !unassignedSent && (
+                    <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50/60 px-2.5 py-2 text-xs">
+                      <span className="shrink-0 text-[11px] font-semibold text-emerald-800">
+                        Imprimante Windows :
+                      </span>
+                      <select
+                        value={directConfig.defaultPrinter || osDefaultPrinter || ''}
+                        onChange={e => {
+                          const val = e.target.value;
+                          updateDirectConfig(c => ({ ...c, defaultPrinter: val }));
+                          setStationErrors(prev => {
+                            if (!prev['__default']) return prev;
+                            const next = { ...prev };
+                            delete next['__default'];
+                            return next;
+                          });
+                        }}
+                        className="flex-1 min-w-[160px] rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-800 outline-none focus:border-blue-500"
+                      >
+                        <option value="">— Imprimante système par défaut —</option>
+                        {osPrinters.map(p => (
+                          <option key={p} value={p}>
+                            {p}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
 
                   {stationErrors['__default'] && (
                     <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
