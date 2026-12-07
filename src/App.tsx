@@ -997,7 +997,7 @@ function AppShell({
   const isPosPage = route.page === 'pos' || route.page === 'order-form';
 
   return (
-    <div className="flex h-screen overflow-hidden bg-slate-50">
+    <div className="flex h-[100dvh] overflow-hidden bg-slate-50">
       <Sidebar
         route={route}
         onNavigate={navigate}
@@ -1014,7 +1014,7 @@ function AppShell({
         errorCount={errorCount}
       />
 
-      <div className="flex flex-1 flex-col overflow-hidden">
+      <div className="flex flex-1 flex-col min-h-0 overflow-hidden">
         <div className="flex min-h-14 items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 pt-safe lg:hidden no-print">
           <div className="flex items-center min-w-0">
             <button onClick={() => setMobileOpen(true)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-900 shrink-0">
@@ -1088,8 +1088,8 @@ function AppShell({
           </div>
         )}
 
-        <main className={`flex-1 overflow-y-auto bg-slate-50 ${isPosPage ? '' : 'p-5 lg:p-7'}`}>
-          <div className={isPosPage ? 'h-full' : 'mx-auto max-w-6xl'}>
+        <main className={`flex-1 min-h-0 bg-slate-50 ${isPosPage ? 'overflow-hidden' : 'overflow-y-auto p-5 lg:p-7'}`}>
+          <div className={isPosPage ? 'flex h-full min-h-0 flex-col' : 'mx-auto max-w-6xl'}>
             {profile.role === 'admin' && !profile.tenant_id && (
               <div className="mb-4 flex items-center justify-between gap-3 flex-wrap rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950 no-print">
                 <div className="flex items-center gap-2.5">
@@ -1185,7 +1185,9 @@ function AppShell({
                 )}
               </div>
             )}
-            {renderPage()}
+            <div className={isPosPage ? 'flex flex-1 min-h-0 flex-col overflow-hidden' : ''}>
+              {renderPage()}
+            </div>
           </div>
         </main>
       </div>

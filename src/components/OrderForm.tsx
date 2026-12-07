@@ -438,7 +438,7 @@ export function OrderForm({
   if (loadingEdit) return <div className="h-64 animate-pulse rounded-xl bg-gray-100/40" />;
 
   const CartPanel = (
-    <div className="flex h-full flex-col">
+    <div className="flex flex-1 min-h-0 flex-col overflow-hidden">
       <div className="border-b border-gray-200 px-4 py-3 shrink-0">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -473,7 +473,7 @@ export function OrderForm({
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto px-3 py-2 space-y-3">
+      <div className="cart-scroll flex-1 min-h-0 overflow-y-auto px-3 py-2 space-y-3">
         {cart.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-12 text-center">
             <ShoppingCart className="h-10 w-10 text-gray-200 mb-2" />
@@ -607,62 +607,62 @@ export function OrderForm({
                 })}
               </div>
             )}
+            {/* Totals + Notes + TVA inside scroll so small smartphone screens can always scroll smoothly */}
+            <div className="border-t border-gray-200 pt-3 space-y-2.5">
+              {pendingPrinterSummary.length > 0 && (
+                <div className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-700">
+                  <span className="font-semibold text-slate-900">Envoi prévu : </span>
+                  {pendingPrinterSummary.map((p, idx) => (
+                    <span key={p.name}>
+                      {idx > 0 ? ' · ' : ''}
+                      <strong>{p.name}</strong> ({p.qty})
+                    </span>
+                  ))}
+                </div>
+              )}
+              <div className="rounded-lg border border-gray-200 bg-gray-50/70 px-3 py-2 space-y-1">
+                <div className="flex justify-between text-sm text-gray-500">
+                  <span>Sous-total HT</span>
+                  <span className="tabular-nums font-medium text-gray-800">{fmtN(subtotal)}</span>
+                </div>
+                {rate > 0 && (
+                  <div className="flex justify-between text-sm text-gray-500">
+                    <span>TVA ({rate}%)</span>
+                    <span className="tabular-nums font-medium text-gray-800">{fmtN(taxAmt)}</span>
+                  </div>
+                )}
+                <div className="flex justify-between border-t border-gray-200 pt-1.5 text-base font-bold text-gray-900">
+                  <span>Total</span>
+                  <span className="tabular-nums">{fmtN(total)}</span>
+                </div>
+              </div>
+              <input
+                value={notes}
+                onChange={e => setNotes(e.target.value)}
+                placeholder="Notes cuisine / table (ex. sans piment, bien cuit…)"
+                className="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs text-gray-700 outline-none focus:border-blue-500"
+              />
+              <div className="flex items-center gap-2 pb-1">
+                <label className="text-xs text-gray-500 shrink-0">TVA %</label>
+                <input
+                  type="number"
+                  step="any"
+                  min="0"
+                  max="100"
+                  value={taxRate}
+                  onChange={e => setTaxRate(e.target.value)}
+                  className="w-20 rounded-lg border border-gray-200 bg-white px-2 py-1.5 text-sm text-gray-800 outline-none focus:border-blue-500 tabular-nums"
+                />
+              </div>
+            </div>
           </>
         )}
       </div>
-
-      {cart.length > 0 && (
-        <div className="border-t border-gray-200 px-4 py-3 shrink-0 space-y-2">
-          {pendingPrinterSummary.length > 0 && (
-            <div className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-700">
-              <span className="font-semibold text-slate-900">Envoi prévu : </span>
-              {pendingPrinterSummary.map((p, idx) => (
-                <span key={p.name}>
-                  {idx > 0 ? ' · ' : ''}
-                  <strong>{p.name}</strong> ({p.qty})
-                </span>
-              ))}
-            </div>
-          )}
-          <div className="flex justify-between text-sm text-gray-500">
-            <span>Sous-total HT</span>
-            <span className="tabular-nums font-medium text-gray-800">{fmtN(subtotal)}</span>
-          </div>
-          {rate > 0 && (
-            <div className="flex justify-between text-sm text-gray-500">
-              <span>TVA ({rate}%)</span>
-              <span className="tabular-nums font-medium text-gray-800">{fmtN(taxAmt)}</span>
-            </div>
-          )}
-          <div className="flex justify-between border-t border-gray-300 pt-2 text-base font-bold text-gray-900">
-            <span>Total</span>
-            <span className="tabular-nums">{fmtN(total)}</span>
-          </div>
-        </div>
-      )}
     </div>
   );
 
   const SubmitFooter = (
-    <div className="border-t border-gray-200 px-4 py-3 shrink-0 space-y-2">
-      <input
-        value={notes}
-        onChange={e => setNotes(e.target.value)}
-        placeholder="Notes cuisine / table (ex. sans piment, bien cuit…)"
-        className="w-full rounded-lg border border-gray-200 px-3 py-2 text-xs text-gray-700 outline-none focus:border-blue-500"
-      />
-      <div className="flex items-center gap-2">
-        <label className="text-xs text-gray-500 shrink-0">TVA %</label>
-        <input
-          type="number"
-          step="any"
-          min="0"
-          max="100"
-          value={taxRate}
-          onChange={e => setTaxRate(e.target.value)}
-          className="w-20 rounded-lg border border-gray-200 px-2 py-1.5 text-sm text-gray-800 outline-none focus:border-blue-500 tabular-nums"
-        />
-      </div>
+    <div className="border-t border-gray-200 bg-white px-4 py-3 pb-safe shrink-0 space-y-2">
       {err && <p className="rounded-lg bg-red-50 px-3 py-2 text-xs text-red-600">{err}</p>}
       <button
         type="submit"
@@ -694,9 +694,9 @@ export function OrderForm({
 
   return (
     <>
-      <form onSubmit={handleSave} className="flex h-[calc(100vh-3.5rem)] flex-col lg:flex-row gap-0">
+      <form onSubmit={handleSave} className="flex flex-1 h-full min-h-0 flex-col lg:flex-row gap-0 overflow-hidden">
         {/* Left: Products area */}
-        <div className="flex flex-1 flex-col overflow-hidden">
+        <div className="flex flex-1 min-h-0 flex-col overflow-hidden">
           {/* Header */}
           <div className="flex items-center gap-3 px-4 py-3 border-b border-gray-200 bg-white shrink-0">
             <button
@@ -835,7 +835,7 @@ export function OrderForm({
           </div>
 
           {/* Product grid */}
-          <div className="flex-1 overflow-y-auto bg-gray-50 p-4">
+          <div className="cart-scroll flex-1 min-h-0 overflow-y-auto bg-gray-50 p-4">
             {filteredProducts.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-16 text-center">
                 <Search className="h-10 w-10 text-gray-200 mb-2" />
@@ -905,16 +905,16 @@ export function OrderForm({
         </div>
 
         {/* Right: Cart panel (desktop sidebar) */}
-        <div className="hidden lg:flex w-80 xl:w-96 shrink-0 border-l border-gray-200 bg-white flex-col">
+        <div className="hidden lg:flex w-80 xl:w-96 shrink-0 min-h-0 overflow-hidden border-l border-gray-200 bg-white flex-col">
           {CartPanel}
           {SubmitFooter}
         </div>
 
         {/* Mobile cart overlay (no backdrop outside-click close) */}
         {showCartMobile && (
-          <div className="lg:hidden fixed inset-0 z-50 flex">
+          <div className="lg:hidden fixed inset-0 z-50 flex h-[100dvh] overflow-hidden">
             <div className="absolute inset-0 bg-black/40" />
-            <div className="relative z-10 ml-auto flex h-full w-80 max-w-[85%] flex-col bg-white shadow-xl">
+            <div className="relative z-10 ml-auto flex h-full min-h-0 w-full max-w-sm sm:w-96 flex-col overflow-hidden bg-white shadow-xl">
               {CartPanel}
               {SubmitFooter}
             </div>

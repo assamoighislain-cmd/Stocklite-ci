@@ -105,10 +105,12 @@
     @apply bg-slate-400;
   }
 
-  /* Thin scrollbar for cart table */
+  /* Thin scrollbar & smooth touch scrolling for cart containers */
   .cart-scroll {
     scrollbar-width: thin;
     scrollbar-color: rgb(203 213 225) transparent;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-y: contain;
   }
   .cart-scroll::-webkit-scrollbar {
     width: 6px;

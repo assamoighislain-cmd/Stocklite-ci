@@ -1272,7 +1272,7 @@ export function PosPage({ posSales, products, customers, settings, families, com
 
   // ── Product panel ─────────────────────────────────────────────
   const ProductPanel = (
-    <div className="flex flex-1 flex-col overflow-hidden rounded-xl border border-gray-200 bg-white">
+    <div className="flex flex-1 min-h-0 flex-col overflow-hidden rounded-xl border border-gray-200 bg-white">
       <div className="border-b border-gray-200 p-3 flex gap-2">
         <div className="relative flex-1">
           <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
@@ -1594,7 +1594,7 @@ export function PosPage({ posSales, products, customers, settings, families, com
           ))}
         </div>
       )}
-      <div className="flex-1 overflow-y-auto p-3">
+      <div className="cart-scroll flex-1 min-h-0 overflow-y-auto p-3">
         {activeProducts.length === 0 ? (
           <div className="flex h-full items-center justify-center text-sm text-gray-400">
             {query ? 'Aucun article trouvé.' : 'Aucun article actif.'}
@@ -1675,7 +1675,7 @@ export function PosPage({ posSales, products, customers, settings, families, com
 
   // ── Cart panel ────────────────────────────────────────────────
   const CartPanel = (
-    <div className="flex w-full h-full lg:w-[30rem] xl:w-[34rem] shrink-0 flex-col overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
+    <div className="flex w-full flex-1 min-h-0 lg:flex-none lg:h-full lg:w-[30rem] xl:w-[34rem] lg:shrink-0 flex-col overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
       {/* Cart header — fixed */}
       <div className="flex items-center justify-between border-b border-gray-200 px-4 py-3 shrink-0 bg-gradient-to-r from-gray-50 to-white">
         <div className="flex items-center gap-2">
@@ -1728,7 +1728,7 @@ export function PosPage({ posSales, products, customers, settings, families, com
       </div>
 
       {showRecent ? (
-        <div className="flex-1 overflow-y-auto min-h-0">
+        <div className="cart-scroll flex-1 overflow-y-auto min-h-0">
           <div className="px-3 py-2 border-b border-gray-100 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
               <button
@@ -1863,10 +1863,89 @@ export function PosPage({ posSales, products, customers, settings, families, com
         </div>
       ) : (
         <>
-          {/* Scrollable area: table + form + summary + payment */}
+          {/* Scrollable area: items + form + summary + payment */}
           <div className="cart-scroll flex-1 overflow-y-auto min-h-0">
-            {/* Cart items — table */}
-            <table className="w-full text-sm border-collapse">
+            {/* Mobile compact cart cards (avoids horizontal overflow on smartphones) */}
+            <div className="sm:hidden divide-y divide-gray-200">
+              {cart.map((line, idx) => {
+                const max = stockFor(line.product_id);
+                const over = max != null && line.quantity > max;
+                return (
+                  <div
+                    key={line.key}
+                    className={`px-3 py-2.5 space-y-2 ${idx % 2 === 0 ? 'bg-white' : 'bg-gray-50/70'}`}
+                  >
+                    <div className="flex items-start gap-2">
+                      <div className="flex-1 min-w-0">
+                        <input
+                          type="text"
+                          value={line.description}
+                          onChange={e => setDescription(line.key, e.target.value)}
+                          placeholder="Nom de l'article"
+                          className="w-full rounded-md border border-gray-200 bg-white px-2 py-1 text-sm font-semibold text-gray-900 outline-none focus:border-blue-400 focus:ring-1 focus:ring-blue-100 transition"
+                        />
+                        {max != null && (
+                          <span className={`ml-1 text-[10px] font-medium ${over ? 'text-red-500' : 'text-gray-400'}`}>
+                            Stock : {fmtQty(max)}{over ? ' !' : ''}
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => removeFromCart(line.key)}
+                        className="rounded-md p-1.5 text-gray-400 hover:bg-red-50 hover:text-red-500 transition shrink-0"
+                        title="Retirer du panier"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[11px] font-semibold text-gray-400">P.U.</span>
+                        <input
+                          type="number"
+                          step="any"
+                          min="0"
+                          value={line.unit_price}
+                          onChange={e => setPrice(line.key, e.target.value)}
+                          className="w-20 rounded-md border border-gray-200 bg-white px-1.5 py-1 text-sm font-semibold tabular-nums text-blue-700 outline-none focus:border-blue-400 focus:ring-1 focus:ring-blue-100 transition text-right"
+                        />
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => updateQty(line.key, -1)}
+                          className="flex h-7 w-7 items-center justify-center rounded-md border border-gray-200 bg-white text-gray-600 hover:bg-gray-100 active:scale-95 transition"
+                        >
+                          <Minus className="h-3.5 w-3.5" />
+                        </button>
+                        <input
+                          type="number"
+                          min="0.01"
+                          step="0.01"
+                          value={line.quantity}
+                          onChange={e => setQty(line.key, e.target.value)}
+                          className="w-12 rounded-md border border-gray-200 bg-white px-1 py-1 text-center text-sm font-semibold tabular-nums text-gray-900 outline-none focus:border-blue-400 focus:ring-1 focus:ring-blue-100 transition"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => updateQty(line.key, 1)}
+                          className="flex h-7 w-7 items-center justify-center rounded-md border border-gray-200 bg-white text-gray-600 hover:bg-gray-100 active:scale-95 transition"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                      <span className="text-sm font-bold tabular-nums text-gray-900 shrink-0">
+                        {fmtN(line.unit_price * line.quantity, '')}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Desktop / tablet cart items — table */}
+            <table className="hidden sm:table w-full text-sm border-collapse">
               <thead className="sticky top-0 z-10 bg-gray-200 text-[11px] font-bold uppercase tracking-wide text-gray-700">
                 <tr>
                   <th className="px-3 py-2.5 text-left border-b-2 border-gray-300">Article</th>
@@ -2152,45 +2231,45 @@ export function PosPage({ posSales, products, customers, settings, families, com
                 </div>
               )}
             </div>
+            </div>
           </div>
 
           {/* Validate + Hold — pinned at bottom */}
-          <div className="shrink-0 border-t border-gray-200 p-3 space-y-2 bg-white">
-              {posError && (
-                <div className="flex items-start justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
-                  <span>{posError}</span>
-                  <button type="button" onClick={() => setPosError(null)} className="shrink-0 text-red-400 hover:text-red-600">
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              )}
-              <button
-                onClick={handleValidate}
-                disabled={saving || cart.length === 0 || remaining > 0 || stockErrors.length > 0 || !locationId || !activeCaisseId}
-                title="Valider la vente (Ctrl+S) • Encaissement espèces direct (Ctrl+Maj+S)"
-                className="w-full flex items-center justify-center gap-2 rounded-xl bg-emerald-600 py-3.5 px-4 text-sm font-bold text-white shadow shadow-emerald-200 transition hover:bg-emerald-500 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                <span>
-                  {saving ? 'Enregistrement…' : !locationId ? 'Sélectionnez une boutique' : !activeCaisseId ? 'Ouvrez une caisse' : stockErrors.length > 0 ? 'Stock insuffisant' : `✓  Valider — ${fmtN(total, currency)}`}
-                </span>
-                {!saving && locationId && activeCaisseId && stockErrors.length === 0 && (
-                  <kbd className="hidden sm:inline-block rounded bg-emerald-700/60 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-50">
-                    Ctrl+S
-                  </kbd>
-                )}
-              </button>
-              <button
-                onClick={() => { setHoldLabel(''); setShowHold(true); }}
-                title="Mettre le panier en attente (Ctrl+H ou F4)"
-                className="w-full flex items-center justify-center gap-2 rounded-xl border border-gray-200 py-2.5 text-sm font-medium text-gray-500 hover:bg-amber-50 hover:border-amber-300 hover:text-amber-700 transition"
-              >
-                <Pause className="h-4 w-4" />
-                <span>Mettre en attente</span>
-                <kbd className="hidden sm:inline-block rounded border border-gray-200 bg-gray-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-gray-400">
-                  Ctrl+H
+          <div className="shrink-0 border-t border-gray-200 p-3 pb-safe space-y-2 bg-white">
+            {posError && (
+              <div className="flex items-start justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                <span>{posError}</span>
+                <button type="button" onClick={() => setPosError(null)} className="shrink-0 text-red-400 hover:text-red-600">
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+            <button
+              onClick={handleValidate}
+              disabled={saving || cart.length === 0 || remaining > 0 || stockErrors.length > 0 || !locationId || !activeCaisseId}
+              title="Valider la vente (Ctrl+S) • Encaissement espèces direct (Ctrl+Maj+S)"
+              className="w-full flex items-center justify-center gap-2 rounded-xl bg-emerald-600 py-3 px-4 text-sm font-bold text-white shadow shadow-emerald-200 transition hover:bg-emerald-500 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <span>
+                {saving ? 'Enregistrement…' : !locationId ? 'Sélectionnez une boutique' : !activeCaisseId ? 'Ouvrez une caisse' : stockErrors.length > 0 ? 'Stock insuffisant' : `✓  Valider — ${fmtN(total, currency)}`}
+              </span>
+              {!saving && locationId && activeCaisseId && stockErrors.length === 0 && (
+                <kbd className="hidden sm:inline-block rounded bg-emerald-700/60 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-50">
+                  Ctrl+S
                 </kbd>
-              </button>
-            </div>
+              )}
+            </button>
+            <button
+              onClick={() => { setHoldLabel(''); setShowHold(true); }}
+              title="Mettre le panier en attente (Ctrl+H ou F4)"
+              className="w-full flex items-center justify-center gap-2 rounded-xl border border-gray-200 py-2 text-sm font-medium text-gray-500 hover:bg-amber-50 hover:border-amber-300 hover:text-amber-700 transition"
+            >
+              <Pause className="h-4 w-4" />
+              <span>Mettre en attente</span>
+              <kbd className="hidden sm:inline-block rounded border border-gray-200 bg-gray-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-gray-400">
+                Ctrl+H
+              </kbd>
+            </button>
           </div>
         </>
       )}
@@ -2200,24 +2279,24 @@ export function PosPage({ posSales, products, customers, settings, families, com
   return (
     <>
       {/* Desktop layout */}
-      <div className="hidden lg:flex h-screen flex-col gap-3 overflow-hidden -m-7 p-5">
-        {CaisseBar}
-        <div className="flex flex-1 gap-4 overflow-hidden">
+      <div className="hidden lg:flex flex-1 h-full min-h-0 flex-col gap-3 overflow-hidden p-4">
+        <div className="shrink-0">{CaisseBar}</div>
+        <div className="flex flex-1 min-h-0 gap-4 overflow-hidden">
           {ProductPanel}
           {CartPanel}
         </div>
       </div>
 
       {/* Mobile layout */}
-      <div className="flex lg:hidden flex-col h-[calc(100vh-3.5rem)] overflow-hidden -m-5">
-        <div className="p-3 pb-0">{CaisseBar}</div>
+      <div className="flex lg:hidden flex-1 h-full min-h-0 flex-col overflow-hidden">
+        <div className="shrink-0 px-2.5 pt-2.5">{CaisseBar}</div>
         {mobileView === 'products' ? (
-          <div className="flex flex-col flex-1 overflow-hidden">
-            <div className="flex-1 overflow-hidden p-3 pb-0">
+          <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
+            <div className="flex flex-col flex-1 min-h-0 overflow-hidden p-2.5 pb-0">
               {ProductPanel}
             </div>
             {cart.length > 0 && (
-              <div className="p-3 pt-2">
+              <div className="shrink-0 p-2.5 pt-2 pb-safe">
                 <button
                   onClick={() => setMobileView('cart')}
                   className="w-full flex items-center justify-between rounded-xl bg-blue-600 px-4 py-3.5 text-sm font-bold text-white shadow-lg shadow-blue-200 active:scale-[0.98] transition"
@@ -2232,14 +2311,14 @@ export function PosPage({ posSales, products, customers, settings, families, com
             )}
           </div>
         ) : mobileView === 'held' ? (
-          <div className="flex flex-col flex-1 overflow-hidden p-3">
-            <div className="flex items-center gap-3 mb-4">
+          <div className="flex flex-col flex-1 min-h-0 overflow-hidden p-2.5">
+            <div className="flex shrink-0 items-center gap-3 mb-4">
               <button onClick={() => setMobileView('products')} className="text-gray-400 hover:text-gray-700">
                 <ArrowLeft className="h-5 w-5" />
               </button>
               <h2 className="text-sm font-semibold text-gray-800">Paniers en attente</h2>
             </div>
-            <div className="flex-1 overflow-y-auto space-y-3">
+            <div className="cart-scroll flex-1 min-h-0 overflow-y-auto space-y-3">
               {heldCarts.length === 0 ? (
                 <div className="flex flex-col items-center justify-center py-16 text-gray-300">
                   <Pause className="h-10 w-10 mb-2 opacity-40" />
@@ -2270,7 +2349,7 @@ export function PosPage({ posSales, products, customers, settings, families, com
             </div>
           </div>
         ) : (
-          <div className="flex flex-col flex-1 overflow-hidden p-3">
+          <div className="flex flex-col flex-1 min-h-0 overflow-hidden p-2.5">
             {CartPanel}
           </div>
         )}
