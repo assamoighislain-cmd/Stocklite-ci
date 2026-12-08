@@ -11,6 +11,8 @@ import {
   LockOpen,
   AlertTriangle,
   Banknote,
+  Trash2,
+  X,
 } from 'lucide-react';
 import type {
   Caisse,
@@ -60,6 +62,7 @@ interface OrderDetailProps {
   products: Product[];
   settings: CompanySettings | null;
   onMarkItemsPrinted?: (itemIds: string[]) => Promise<void>;
+  onRemoveItem?: (orderId: string, itemId: string) => Promise<Order | null>;
   activeCaisse: Caisse | null;
   openCaisses: CaisseWithUser[];
   onOpenCaisse: (input: { opening_amount?: number; notes?: string; location_id?: string | null }) => Promise<Caisse>;
@@ -95,6 +98,7 @@ export function OrderDetail({
   products,
   settings,
   onMarkItemsPrinted,
+  onRemoveItem,
   activeCaisse,
   openCaisses,
   onOpenCaisse,
@@ -110,6 +114,8 @@ export function OrderDetail({
   const [printingBon, setPrintingBon] = useState(false);
   const [pdfError, setPdfError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [confirmDeleteItemId, setConfirmDeleteItemId] = useState<string | null>(null);
+  const [deletingItemId, setDeletingItemId] = useState<string | null>(null);
   const [dispatchMode, setDispatchMode] = useState<'new' | 'all' | null>(null);
   const [showConvertModal, setShowConvertModal] = useState(false);
   const [autoCreatedSale, setAutoCreatedSale] = useState<PosSale | null>(null);
@@ -279,6 +285,26 @@ export function OrderDetail({
       await onMarkItemsPrinted(itemIds);
     }
     await reloadOrder();
+  }
+
+  async function handleDeleteOrderItem(itemId: string) {
+    if (!onRemoveItem || !order) return;
+    setDeletingItemId(itemId);
+    setActionError(null);
+    try {
+      const updated = await onRemoveItem(order.id, itemId);
+      if (updated) {
+        setOrder(updated);
+      } else {
+        await reloadOrder();
+      }
+      setConfirmDeleteItemId(null);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Erreur lors de la suppression de l'article.");
+      setConfirmDeleteItemId(null);
+    } finally {
+      setDeletingItemId(null);
+    }
   }
 
   async function exportOrderPdf() {
@@ -552,48 +578,96 @@ export function OrderDetail({
                 <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-gray-400">Envoi</th>
                 <th className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wider text-gray-400">Qté</th>
                 <th className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wider text-gray-400">Prix U.</th>
-                <th className="px-4 py-3 pr-5 text-right text-xs font-semibold uppercase tracking-wider text-gray-400">Total</th>
+                <th className={`px-4 py-3 text-right text-xs font-semibold uppercase tracking-wider text-gray-400 ${canAddMoreItems && onRemoveItem ? '' : 'pr-5'}`}>Total</th>
+                {canAddMoreItems && onRemoveItem && (
+                  <th className="w-32 px-3 py-3 pr-5 text-right text-xs font-semibold uppercase tracking-wider text-gray-400">Action</th>
+                )}
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-200">
-              {routedItems.map(({ item: it, familyName, printerName }) => (
-                <tr key={it.id} className="bg-white">
-                  <td className="px-4 py-3 pl-5 text-gray-900">
-                    <div className="font-medium">{it.description}</div>
-                    {familyName && <div className="text-xs text-gray-400">{familyName}</div>}
+              {routedItems.length === 0 ? (
+                <tr>
+                  <td colSpan={canAddMoreItems && onRemoveItem ? 7 : 6} className="px-5 py-8 text-center text-sm text-gray-400">
+                    Aucun article dans cette commande.
                   </td>
-                  <td className="px-4 py-3">
-                    {printerName ? (
-                      <span className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs font-semibold text-slate-700">
-                        <Printer className="h-3 w-3" />
-                        {printerName}
-                      </span>
-                    ) : (
-                      <span className="text-xs text-gray-400">Par défaut</span>
-                    )}
-                  </td>
-                  <td className="px-4 py-3">
-                    {it.printed_at ? (
-                      <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700">
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                        Envoyé à{' '}
-                        {new Date(it.printed_at).toLocaleTimeString('fr-FR', {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-800">
-                        <Clock className="h-3 w-3" />
-                        Nouveau — à envoyer
-                      </span>
-                    )}
-                  </td>
-                  <td className="px-4 py-3 text-right tabular-nums font-semibold text-gray-800">{it.quantity}</td>
-                  <td className="px-4 py-3 text-right tabular-nums text-gray-600">{fmt(it.unit_price)}</td>
-                  <td className="px-4 py-3 pr-5 text-right tabular-nums font-semibold text-gray-900">{fmt(it.total)}</td>
                 </tr>
-              ))}
+              ) : (
+                routedItems.map(({ item: it, familyName, printerName }) => (
+                  <tr key={it.id} className="bg-white">
+                    <td className="px-4 py-3 pl-5 text-gray-900">
+                      <div className="font-medium">{it.description}</div>
+                      {familyName && <div className="text-xs text-gray-400">{familyName}</div>}
+                    </td>
+                    <td className="px-4 py-3">
+                      {printerName ? (
+                        <span className="inline-flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs font-semibold text-slate-700">
+                          <Printer className="h-3 w-3" />
+                          {printerName}
+                        </span>
+                      ) : (
+                        <span className="text-xs text-gray-400">Par défaut</span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3">
+                      {it.printed_at ? (
+                        <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700">
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          Envoyé à{' '}
+                          {new Date(it.printed_at).toLocaleTimeString('fr-FR', {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-800">
+                          <Clock className="h-3 w-3" />
+                          Nouveau — à envoyer
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-right tabular-nums font-semibold text-gray-800">{it.quantity}</td>
+                    <td className="px-4 py-3 text-right tabular-nums text-gray-600">{fmt(it.unit_price)}</td>
+                    <td className={`px-4 py-3 text-right tabular-nums font-semibold text-gray-900 ${canAddMoreItems && onRemoveItem ? '' : 'pr-5'}`}>{fmt(it.total)}</td>
+                    {canAddMoreItems && onRemoveItem && (
+                      <td className="px-3 py-3 pr-5 text-right">
+                        {confirmDeleteItemId === it.id ? (
+                          <div className="inline-flex items-center justify-end gap-1">
+                            <button
+                              type="button"
+                              disabled={deletingItemId === it.id}
+                              onClick={() => void handleDeleteOrderItem(it.id)}
+                              className="inline-flex items-center gap-1 rounded-md bg-red-600 px-2 py-1 text-xs font-semibold text-white hover:bg-red-500 disabled:opacity-50 transition"
+                            >
+                              {deletingItemId === it.id ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
+                              {deletingItemId === it.id ? '…' : 'Supprimer'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={deletingItemId === it.id}
+                              onClick={() => setConfirmDeleteItemId(null)}
+                              className="rounded-md border border-gray-200 p-1 text-gray-500 hover:bg-gray-100"
+                              title="Annuler"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={deletingItemId !== null}
+                            onClick={() => { setActionError(null); setConfirmDeleteItemId(it.id); }}
+                            className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-white px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50 hover:border-red-300 disabled:opacity-40 transition"
+                            title="Supprimer cet article de la commande"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            <span className="hidden sm:inline">Retirer</span>
+                          </button>
+                        )}
+                      </td>
+                    )}
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>
@@ -629,16 +703,18 @@ export function OrderDetail({
         {order.status === 'brouillon' && canValidate && onValidate && (
           <button
             onClick={() => void handleValidate()}
-            disabled={acting}
+            disabled={acting || routedItems.length === 0}
             className={`flex items-center gap-2 rounded-lg px-5 py-2.5 text-sm font-semibold active:scale-95 transition disabled:opacity-50 ${
               hasOpenCaisse
                 ? 'bg-blue-600 text-white hover:bg-blue-500'
                 : 'border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
             }`}
             title={
-              hasOpenCaisse
-                ? 'Valider la commande'
-                : 'Ouvrir une caisse avant de valider la commande'
+              routedItems.length === 0
+                ? 'Ajoutez au moins un article avant de valider'
+                : hasOpenCaisse
+                  ? 'Valider la commande'
+                  : 'Ouvrir une caisse avant de valider la commande'
             }
           >
             {acting ? (
@@ -654,7 +730,7 @@ export function OrderDetail({
         {order.status === 'validee' && onConvertToReceipt && (
           <button
             onClick={handleOpenConvertModal}
-            disabled={acting}
+            disabled={acting || routedItems.length === 0}
             className="flex items-center gap-2 rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-500 active:scale-95 transition disabled:opacity-50"
           >
             {acting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Receipt className="h-4 w-4" />}

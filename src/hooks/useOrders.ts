@@ -251,32 +251,80 @@ export function useOrders(locationId?: string | null, tenantId?: string | null) 
       const inputIds = new Set(input.items.map(i => i.id).filter(Boolean) as string[]);
 
       for (const it of existing ?? []) {
-        if (!inputIds.has(it.id)) await supabase.from('order_items').delete().eq('id', it.id);
+        if (!inputIds.has(it.id)) {
+          const { error: delErr } = await supabase.from('order_items').delete().eq('id', it.id);
+          if (delErr) throw new Error(translateError(delErr.message));
+        }
       }
 
       for (const i of input.items) {
         if (i.id && existingMap.has(i.id)) {
-          await supabase.from('order_items').update({
+          const { error: updErr } = await supabase.from('order_items').update({
             product_id: i.product_id || null, description: i.description,
             quantity: i.quantity, unit_price: i.unit_price,
             sort_order: i.sort_order, updated_at: now,
           }).eq('id', i.id);
+          if (updErr) throw new Error(translateError(updErr.message));
         } else {
           const newId = i.id ?? crypto.randomUUID();
-          await supabase.from('order_items').insert({
+          const { error: insErr } = await supabase.from('order_items').insert({
             id: newId, order_id: id, product_id: i.product_id || null,
             description: i.description, quantity: i.quantity, unit_price: i.unit_price,
             sort_order: i.sort_order, printed_at: null,
             created_at: now, updated_at: now,
           });
+          if (insErr) throw new Error(translateError(insErr.message));
         }
       }
     }
 
-    await supabase.from('orders').update(patch).eq('id', id);
+    const { error: ordErr } = await supabase.from('orders').update(patch).eq('id', id);
+    if (ordErr) throw new Error(translateError(ordErr.message));
     broadcastTabSync({ type: 'data-mutated', domains: ['orders'], timestamp: Date.now() });
     await fetchAll();
     return fetchOne(id);
+  }
+
+  async function removeItem(orderId: string, itemId: string): Promise<Order | null> {
+    const now = new Date().toISOString();
+    const { data: deleted, error: delErr } = await supabase
+      .from('order_items')
+      .delete()
+      .eq('id', itemId)
+      .eq('order_id', orderId)
+      .select('id');
+    if (delErr) throw new Error(translateError(delErr.message));
+    if (!deleted || deleted.length === 0) {
+      throw new Error('Suppression refusée : permissions insuffisantes ou article déjà supprimé.');
+    }
+
+    const [{ data: ordRow, error: ordReadErr }, { data: remaining, error: remErr }] = await Promise.all([
+      supabase.from('orders').select('tax_rate').eq('id', orderId).maybeSingle(),
+      supabase.from('order_items').select('*').eq('order_id', orderId).order('sort_order'),
+    ]);
+    if (ordReadErr) throw new Error(translateError(ordReadErr.message));
+    if (remErr) throw new Error(translateError(remErr.message));
+
+    const taxRate = Number((ordRow as { tax_rate?: number } | null)?.tax_rate ?? 0);
+    const remainingItems = ((remaining ?? []) as OrderItem[]).map((r, idx) => ({
+      id: r.id,
+      product_id: r.product_id,
+      description: r.description,
+      quantity: Number(r.quantity),
+      unit_price: Number(r.unit_price),
+      sort_order: idx,
+    }));
+    const { subtotal, tax_amount, total } = calcTotals(remainingItems, taxRate);
+
+    const { error: updErr } = await supabase
+      .from('orders')
+      .update({ subtotal, tax_amount, total, updated_at: now })
+      .eq('id', orderId);
+    if (updErr) throw new Error(translateError(updErr.message));
+
+    broadcastTabSync({ type: 'data-mutated', domains: ['orders'], timestamp: Date.now() });
+    await fetchAll();
+    return fetchOne(orderId);
   }
 
   async function markItemsPrinted(itemIds: string[]) {
@@ -393,6 +441,7 @@ export function useOrders(locationId?: string | null, tenantId?: string | null) 
     create,
     update,
     remove,
+    removeItem,
     convertToInvoice,
     convertToCashReceipt,
     markItemsPrinted,

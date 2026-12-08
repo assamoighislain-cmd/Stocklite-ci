@@ -11,6 +11,7 @@ import {
   FolderOpen,
   Printer,
   CheckCircle2,
+  Trash2,
 } from 'lucide-react';
 import type {
   CompanySettings,
@@ -98,6 +99,7 @@ export function OrderForm({
   const [activeFamilyId, setActiveFamilyId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [showCartMobile, setShowCartMobile] = useState(false);
+  const [confirmDeletePrintedKey, setConfirmDeletePrintedKey] = useState<string | null>(null);
   const [dispatchOrder, setDispatchOrder] = useState<Order | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -315,6 +317,21 @@ export function OrderForm({
   function removeFromCart(key: string) {
     setCart(prev => prev.filter(l => !(l.key === key && !l.printed_at)));
   }
+  function removePrintedLine(key: string) {
+    setCart(prev => prev.filter(l => l.key !== key));
+    setConfirmDeletePrintedKey(prev => (prev === key ? null : prev));
+  }
+  function decrementPrintedQty(key: string) {
+    setCart(prev =>
+      prev
+        .map(l => {
+          if (l.key !== key) return l;
+          if (l.quantity <= 1) return null as unknown as CartLine;
+          return { ...l, quantity: l.quantity - 1 };
+        })
+        .filter(Boolean) as CartLine[],
+    );
+  }
 
   const unprintedLines = useMemo(() => cart.filter(l => !l.printed_at), [cart]);
   const printedLines = useMemo(() => cart.filter(l => Boolean(l.printed_at)), [cart]);
@@ -363,7 +380,7 @@ export function OrderForm({
       return;
     }
     const items = buildItems();
-    if (items.length === 0) {
+    if (!editId && items.length === 0) {
       setErr('Ajoutez au moins un article.');
       return;
     }
@@ -588,18 +605,58 @@ export function OrderForm({
                             <span>Envoyé{printerName ? ` · ${printerName}` : ''}</span>
                           </div>
                         </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <span className="font-semibold text-gray-600 tabular-nums">
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="font-semibold text-gray-600 tabular-nums mr-0.5">
                             {fmtN(line.quantity * line.unit_price)}
                           </span>
-                          <button
-                            type="button"
-                            onClick={() => addAnotherRound(line)}
-                            title="Commander 1 de plus (sera envoyé à l'imprimante)"
-                            className="rounded-md border border-blue-200 bg-white px-1.5 py-1 text-[11px] font-bold text-blue-600 hover:bg-blue-50 transition"
-                          >
-                            +1
-                          </button>
+                          {confirmDeletePrintedKey === line.key ? (
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => removePrintedLine(line.key)}
+                                className="rounded-md bg-red-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-red-500 transition"
+                              >
+                                Retirer
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeletePrintedKey(null)}
+                                className="rounded-md border border-gray-200 bg-white p-1 text-gray-500 hover:bg-gray-100"
+                                title="Annuler"
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            </div>
+                          ) : (
+                            <>
+                              {line.quantity > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() => decrementPrintedQty(line.key)}
+                                  title="Retirer 1 unité de cet article commandé"
+                                  className="rounded-md border border-gray-200 bg-white px-1.5 py-1 text-[11px] font-bold text-gray-600 hover:bg-red-50 hover:border-red-200 hover:text-red-600 transition"
+                                >
+                                  −1
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => addAnotherRound(line)}
+                                title="Commander 1 de plus (sera envoyé à l'imprimante)"
+                                className="rounded-md border border-blue-200 bg-white px-1.5 py-1 text-[11px] font-bold text-blue-600 hover:bg-blue-50 transition"
+                              >
+                                +1
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeletePrintedKey(line.key)}
+                                title="Supprimer cet article commandé"
+                                className="rounded-md border border-red-200 bg-white p-1 text-red-500 hover:bg-red-50 hover:text-red-600 transition"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -666,7 +723,7 @@ export function OrderForm({
       {err && <p className="rounded-lg bg-red-50 px-3 py-2 text-xs text-red-600">{err}</p>}
       <button
         type="submit"
-        disabled={saving || cart.length === 0 || !customerId}
+        disabled={saving || (!editId && cart.length === 0) || !customerId}
         className="flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 py-3 text-sm font-bold text-white hover:bg-blue-500 active:scale-95 transition disabled:opacity-50"
       >
         {unprintedLines.length > 0 ? <Printer className="h-4 w-4" /> : <Save className="h-4 w-4" />}

@@ -196,7 +196,7 @@ function AppShell({
   } = useApprovisionnement(activeLocationId, effectiveTenantId);
 
   const { invoices, loading: invLoading, fetchOne, create, update, applyPayment, remove: removeInvoice, createCreditNote, refetch: refetchInvoices, returnInvoiceItems } = useInvoices(activeLocationId, effectiveTenantId, isAuditeurFne);
-  const { orders, fetchOne: fetchOneOrder, create: createOrder, update: updateOrder, remove: removeOrder, convertToCashReceipt, markItemsPrinted, refetch: refetchOrders } = useOrders(activeLocationId, effectiveTenantId);
+  const { orders, fetchOne: fetchOneOrder, create: createOrder, update: updateOrder, remove: removeOrder, removeItem: removeOrderItem, convertToCashReceipt, markItemsPrinted, refetch: refetchOrders } = useOrders(activeLocationId, effectiveTenantId);
   const { customers, loading: custLoading, save: saveCustomer, remove: removeCustomer, refetch: refetchCustomers, fetchContacts, saveContact, removeContact } = useCustomers(activeLocationId, effectiveTenantId);
   const { products, save: saveProduct, remove: removeProduct, bulkImport, refetch: refetchProducts, fetchProductLocations, saveProductLocations, fetchProductSuppliers, saveProductSuppliers } = useProducts(activeLocationId, effectiveTenantId);
   const { families, refetch: refetchFamilies, saveFamily, removeFamily } = useProductFamilies(effectiveTenantId);
@@ -700,6 +700,7 @@ function AppShell({
             products={products}
             settings={settings}
             onMarkItemsPrinted={markItemsPrinted}
+            onRemoveItem={removeOrderItem}
             activeCaisse={activeCaisse}
             openCaisses={openCaissesAll}
             onOpenCaisse={openCaisse}
