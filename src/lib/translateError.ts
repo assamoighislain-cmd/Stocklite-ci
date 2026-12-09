@@ -26,6 +26,7 @@ const TRANSLATIONS: { pattern: RegExp; fr: string }[] = [
   { pattern: /Password should be at least/i, fr: "Le mot de passe doit contenir au moins 6 caractères." },
   { pattern: /Unable to validate email address/i, fr: "Adresse email invalide." },
   { pattern: /Signup not allowed/i, fr: "Inscription non autorisée." },
+  { pattern: /Database error saving new user/i, fr: "Erreur base de données lors de la création du compte. Appliquez la dernière migration SQL Supabase (handle_new_user) puis réessayez." },
   { pattern: /fetch failed/i, fr: "Problème de connexion. Vérifiez votre internet." },
 ];
 

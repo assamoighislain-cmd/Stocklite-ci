@@ -265,30 +265,54 @@ export function useAuth() {
 
   async function signUp(email: string, password: string, fullName: string, role: UserRole, companyName?: string, portalClient?: boolean) {
     const effectiveMetaRole = portalClient ? 'commercial' : role;
-    const { data, error } = await supabase.auth.signUp({
+    const trimmedCompany = companyName?.trim() || null;
+
+    let { data, error } = await supabase.auth.signUp({
       email,
       password,
       options: {
         data: {
           full_name: fullName,
           role: effectiveMetaRole,
-          company_name: companyName?.trim() || null,
+          company_name: trimmedCompany,
           ...(portalClient ? { portal_client: true } : {}),
         },
       },
     });
+
+    // Fallback if remote handle_new_user() trigger fails on auto-creating the tenant (slug collision or forced RLS)
+    if (error && trimmedCompany && /database error saving new user/i.test(error.message)) {
+      const retry = await supabase.auth.signUp({
+        email,
+        password,
+        options: {
+          data: {
+            full_name: fullName,
+            role: effectiveMetaRole,
+            company_name: null,
+            requested_company_name: trimmedCompany,
+            ...(portalClient ? { portal_client: true } : {}),
+          },
+        },
+      });
+      if (!retry.error) {
+        data = retry.data;
+        error = null;
+      }
+    }
+
     if (error) throw new Error(translateError(error.message));
 
     if (data.session) {
       supabase.functions.invoke('whatsapp-notify', {
-        body: { full_name: fullName, email, company_name: companyName?.trim() || null },
+        body: { full_name: fullName, email, company_name: trimmedCompany },
       }).catch(() => {});
 
       supabase.functions.invoke('send-push', {
         body: {
           title: portalClient ? 'Demande d\'accès Portail Client' : 'Nouvelle demande de compte',
-          body: `${fullName} (${email}) demande l'accès${portalClient ? ' client' : ''}${companyName?.trim() ? ` pour "${companyName.trim()}"` : ''}`,
-          company_name: companyName?.trim() || null,
+          body: `${fullName} (${email}) demande l'accès${portalClient ? ' client' : ''}${trimmedCompany ? ` pour "${trimmedCompany}"` : ''}`,
+          company_name: trimmedCompany,
           url: '/',
         },
       }).catch(() => {});

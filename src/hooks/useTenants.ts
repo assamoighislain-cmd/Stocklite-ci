@@ -43,13 +43,27 @@ export function useTenants() {
 
   async function createTenant(input: { name: string; slug: string; license_expires_at: string | null; max_users?: number }) {
     const expiresAt = input.license_expires_at ?? new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
-    const { data, error } = await supabase.from('tenants').insert({
+    let { data, error } = await supabase.from('tenants').insert({
       name: input.name,
       slug: input.slug,
       active: true,
       license_expires_at: expiresAt,
       max_users: input.max_users ?? 5,
     }).select().maybeSingle();
+
+    if (error && (error.code === '23505' || /duplicate key|unique constraint/i.test(error.message))) {
+      const uniqueSlug = `${input.slug}-${Date.now().toString(36).slice(-4)}`;
+      const retry = await supabase.from('tenants').insert({
+        name: input.name,
+        slug: uniqueSlug,
+        active: true,
+        license_expires_at: expiresAt,
+        max_users: input.max_users ?? 5,
+      }).select().maybeSingle();
+      data = retry.data;
+      error = retry.error;
+    }
+
     if (error) throw new Error(translateError(error.message));
     if (data) setTenants(prev => [data as Tenant, ...prev]);
     return data as Tenant;
