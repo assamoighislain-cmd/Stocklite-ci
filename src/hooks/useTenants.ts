@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { supabase } from '../lib/supabase';
-import type { Tenant, Subscription, LicensePlan, UserStatus } from '../types';
+import type { Tenant, Subscription, LicensePlan, LicensePayment, SalesLocation, UserStatus } from '../types';
 import { translateError } from '../lib/translateError';
 
 export interface RevenueStats {
@@ -10,6 +10,8 @@ export interface RevenueStats {
   starts_at: string;
   created_at: string;
   tenant_id: string;
+  location_id?: string | null;
+  scope?: 'tenant' | 'location';
   payment_method: string;
   plan_id: string | null;
 }
@@ -18,6 +20,8 @@ export function useTenants() {
   const [tenants, setTenants] = useState<Tenant[]>([]);
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
   const [plans, setPlans] = useState<LicensePlan[]>([]);
+  const [licensePayments, setLicensePayments] = useState<LicensePayment[]>([]);
+  const [tenantLocations, setTenantLocations] = useState<SalesLocation[]>([]);
   const [loading, setLoading] = useState(true);
   const hasLoadedRef = useRef(false);
 
@@ -37,6 +41,22 @@ export function useTenants() {
     if (tenantId) q = q.eq('tenant_id', tenantId);
     const { data } = await q;
     setSubscriptions((data ?? []) as Subscription[]);
+  }, []);
+
+  const fetchTenantLocations = useCallback(async (tenantId?: string) => {
+    let q = supabase.from('sales_locations').select('*').order('sort_order', { ascending: true });
+    if (tenantId) q = q.eq('tenant_id', tenantId);
+    const { data } = await q;
+    setTenantLocations((data ?? []) as SalesLocation[]);
+    return (data ?? []) as SalesLocation[];
+  }, []);
+
+  const fetchLicensePayments = useCallback(async (tenantId?: string) => {
+    let q = supabase.from('license_payments').select('*').order('created_at', { ascending: false }).limit(100);
+    if (tenantId) q = q.eq('tenant_id', tenantId);
+    const { data } = await q;
+    setLicensePayments((data ?? []) as LicensePayment[]);
+    return (data ?? []) as LicensePayment[];
   }, []);
 
   useEffect(() => { fetchTenants(); }, [fetchTenants]);
@@ -77,6 +97,8 @@ export function useTenants() {
 
   async function createSubscription(input: {
     tenant_id: string;
+    scope?: 'tenant' | 'location';
+    location_id?: string | null;
     amount: number;
     starts_at: string;
     ends_at: string;
@@ -84,21 +106,83 @@ export function useTenants() {
     payment_reference?: string;
     plan_id?: string | null;
   }) {
-    const { data, error } = await supabase.from('subscriptions').insert({
-      ...input,
+    const scope = input.scope ?? 'tenant';
+    const locationId = scope === 'location' ? (input.location_id ?? null) : null;
+    if (scope === 'location' && !locationId) {
+      throw new Error('Veuillez sélectionner une boutique pour cette licence.');
+    }
+
+    const basePayload = {
+      tenant_id: input.tenant_id,
+      amount: input.amount,
+      starts_at: input.starts_at,
+      ends_at: input.ends_at,
+      payment_method: input.payment_method,
+      payment_reference: input.payment_reference ?? null,
       status: 'active',
       currency: 'XOF',
       plan_id: input.plan_id ?? null,
-    }).select().maybeSingle();
+    };
+
+    let { data, error } = await supabase
+      .from('subscriptions')
+      .insert({
+        ...basePayload,
+        scope,
+        location_id: locationId,
+      })
+      .select()
+      .maybeSingle();
+
+    // Graceful fallback if scope/location_id columns are not migrated yet (tenant scope only)
+    if (error && scope === 'tenant' && /column.*does not exist/i.test(error.message)) {
+      const retry = await supabase.from('subscriptions').insert(basePayload).select().maybeSingle();
+      data = retry.data;
+      error = retry.error;
+    }
+
     if (error) throw new Error(translateError(error.message));
-    await supabase.from('tenants').update({
-      license_expires_at: input.ends_at,
-      active: true,
-      updated_at: new Date().toISOString(),
-    }).eq('id', input.tenant_id);
-    setTenants(prev => prev.map(t => t.id === input.tenant_id ? { ...t, license_expires_at: input.ends_at, active: true } : t));
+
+    if (scope === 'location' && locationId) {
+      const { error: locErr } = await supabase
+        .from('sales_locations')
+        .update({
+          license_expires_at: input.ends_at,
+          active: true,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', locationId);
+      if (locErr) throw new Error(translateError(locErr.message));
+      setTenantLocations(prev => prev.map(l => l.id === locationId ? { ...l, license_expires_at: input.ends_at, active: true } : l));
+    } else {
+      await supabase.from('tenants').update({
+        license_expires_at: input.ends_at,
+        active: true,
+        updated_at: new Date().toISOString(),
+      }).eq('id', input.tenant_id);
+      setTenants(prev => prev.map(t => t.id === input.tenant_id ? { ...t, license_expires_at: input.ends_at, active: true } : t));
+    }
+
     if (data) setSubscriptions(prev => [data as Subscription, ...prev]);
     return data as Subscription;
+  }
+
+  async function validateLicensePayment(paymentId: string) {
+    const { data, error } = await supabase.rpc('validate_license_payment', { p_payment_id: paymentId });
+    if (error) throw new Error(translateError(error.message));
+    await Promise.all([fetchTenants(), fetchLicensePayments(), fetchSubscriptions(), fetchTenantLocations()]);
+    return data;
+  }
+
+  async function rejectLicensePayment(paymentId: string, reason?: string) {
+    const { error } = await supabase.rpc('reject_license_payment', {
+      p_payment_id: paymentId,
+      p_reason: reason?.trim() || null,
+    });
+    if (error) throw new Error(translateError(error.message));
+    setLicensePayments(prev =>
+      prev.map(p => p.id === paymentId ? { ...p, status: 'failed', rejection_reason: reason?.trim() || null } : p),
+    );
   }
 
   async function assignUserToTenant(userId: string, tenantId: string) {
@@ -200,7 +284,7 @@ export function useTenants() {
   async function fetchRevenueStats(): Promise<RevenueStats[]> {
     const { data, error } = await supabase
       .from('subscriptions')
-      .select('amount, currency, status, starts_at, created_at, tenant_id, payment_method, plan_id')
+      .select('*')
       .order('created_at', { ascending: false });
     if (error) throw new Error(translateError(error.message));
     return (data ?? []) as unknown as RevenueStats[];
@@ -231,9 +315,10 @@ export function useTenants() {
   }
 
   return {
-    tenants, subscriptions, plans, loading,
-    fetchTenants, fetchSubscriptions, fetchPlans,
+    tenants, subscriptions, plans, licensePayments, tenantLocations, loading,
+    fetchTenants, fetchSubscriptions, fetchPlans, fetchLicensePayments, fetchTenantLocations,
     createTenant, updateTenant, deleteTenant, createSubscription, deleteSubscription,
+    validateLicensePayment, rejectLicensePayment,
     createPlan, deletePlan,
     assignUserToTenant, createTenantUser,
     fetchTenantActivity, deleteUser, updateTenantUserRole, updateTenantUserStatus,

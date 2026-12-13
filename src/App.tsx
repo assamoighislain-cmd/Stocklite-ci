@@ -1,5 +1,5 @@
 import { useState, useMemo, useCallback, useEffect } from 'react';
-import { Menu, MapPin, Building2, WifiOff, RefreshCw, Cloud, CheckCircle2, AlertCircle } from 'lucide-react';
+import { Menu, MapPin, Building2, WifiOff, RefreshCw, Cloud, CheckCircle2, AlertCircle, ShieldAlert } from 'lucide-react';
 import { Sidebar } from './components/Sidebar';
 import { Dashboard } from './components/Dashboard';
 import { InvoicesPage } from './components/InvoicesPage';
@@ -29,6 +29,8 @@ import DotationsPage from './components/DotationsPage';
 import AuthPage from './components/AuthPage';
 import PendingApproval from './components/PendingApproval';
 import { TenantsPage } from './components/TenantsPage';
+import { LicensesPage } from './components/LicensesPage';
+import { LicenseExpired } from './components/LicenseExpired';
 import { PendingSalesPage } from './components/PendingSalesPage';
 import { InvoiceReportPage } from './components/InvoiceReportPage';
 import { SalesSummaryPage } from './components/SalesSummaryPage';
@@ -66,6 +68,11 @@ import { usePwaUpdate } from './hooks/usePwaUpdate';
 import { ensureLocalBridgeRunning } from './lib/directPrint';
 import { supabase, isSupabaseConfigured } from './lib/supabase';
 import { setMeta as cacheMeta, getMeta as getCachedMeta } from './lib/offlineDb';
+import {
+  isCompanyLicenseActive,
+  resolveLocationLicense,
+  type TenantLicenseSnapshot,
+} from './lib/license';
 
 export type Route =
   | { page: 'dashboard' }
@@ -96,6 +103,7 @@ export type Route =
   | { page: 'price-types' }
   | { page: 'admin-users' }
   | { page: 'tenants' }
+  | { page: 'licenses' }
   | { page: 'pending-sales' }
   | { page: 'invoice-report' }
   | { page: 'sales-summary' }
@@ -105,11 +113,17 @@ function AppShell({
   profile,
   signOut,
   tenantName,
+  tenantLicense,
+  tenantLicenseLoaded,
+  onRefreshLicense,
   onRefreshProfile,
 }: {
   profile: import('./types').UserProfile;
   signOut: () => Promise<{ hadPendingData: boolean }>;
   tenantName: string | null;
+  tenantLicense: TenantLicenseSnapshot | null;
+  tenantLicenseLoaded: boolean;
+  onRefreshLicense: () => Promise<void>;
   onRefreshProfile: () => Promise<void>;
 }) {
   const [route, setRoute] = useState<Route>(() => {
@@ -177,7 +191,7 @@ function AppShell({
     isAdmin ? null : (profile.location_id ?? null)
   );
 
-  const { locations, refetch: refetchLocations } = useSalesLocations(effectiveTenantId);
+  const { locations, loading: locationsLoading, refetch: refetchLocations } = useSalesLocations(effectiveTenantId);
   const activeLocations = useMemo(() => locations.filter(l => l.active), [locations]);
   const effectivePosLocationId = useMemo(
     () => activeLocationId ?? profile.location_id ?? (activeLocations.length === 1 ? activeLocations[0].id : null),
@@ -408,6 +422,7 @@ function AppShell({
     // Route guards by role — gérant has full boutique access (all except settings/admin-users)
     if (route.page === 'dashboard'    && !isAdmin && !isGerant && !isControleur)  return null;
     if (route.page === 'settings'     && !isAdmin)               return null;
+    if (route.page === 'licenses'     && !isAdmin && !isGerant)  return null;
     if (route.page === 'admin-users'  && !isAdmin && !isSuperAdmin)   return null;
     if (route.page === 'pos'          && !isAdmin && !isCaissier && !isGerant && !isControleur) return null;
     if (route.page === 'accounting'   && !isAdmin && !isGerant)  return null;
@@ -826,7 +841,29 @@ function AppShell({
         );
 
       case 'settings':
-        return <SettingsPage settings={settings} onSave={saveSettings} tenantId={effectiveTenantId} activeContract={activeContract} />;
+        return (
+          <SettingsPage
+            settings={settings}
+            onSave={saveSettings}
+            tenantId={effectiveTenantId}
+            activeContract={activeContract}
+            onOpenLicenses={!isSuperAdmin ? () => navigate({ page: 'licenses' }) : undefined}
+          />
+        );
+
+      case 'licenses':
+        return (
+          <LicensesPage
+            tenantId={effectiveTenantId}
+            tenantName={effectiveTenantName}
+            tenantLicense={tenantLicense}
+            locations={locations}
+            canRenew={isAdmin}
+            onRefreshLicense={async () => {
+              await Promise.all([onRefreshLicense(), refetchLocations()]);
+            }}
+          />
+        );
 
       case 'price-types':
         return (
@@ -994,6 +1031,71 @@ function AppShell({
         return null;
     }
   }
+
+  // License enforcement with strict precedence:
+  // Active company license overrides per-boutique licenses.
+  const companyLicenseIsActive = isCompanyLicenseActive(tenantLicense);
+  const licensedLocations = useMemo(
+    () => activeLocations.filter(loc => resolveLocationLicense(tenantLicense, loc).isLicensed),
+    [activeLocations, tenantLicense],
+  );
+  const selectedLocationObj = useMemo(
+    () => (activeLocationId ? locations.find(l => l.id === activeLocationId) ?? null : null),
+    [locations, activeLocationId],
+  );
+  const assignedLocationObj = useMemo(
+    () => (profile.location_id ? locations.find(l => l.id === profile.location_id) ?? profile.location ?? null : null),
+    [locations, profile.location_id, profile.location],
+  );
+
+  const shouldCheckLicense = !isSuperAdmin && Boolean(profile.tenant_id) && tenantLicenseLoaded && !locationsLoading;
+
+  if (shouldCheckLicense && !companyLicenseIsActive) {
+    // Non-admin user assigned to a specific boutique: blocked if that boutique has no active license
+    if (!isAdmin && assignedLocationObj) {
+      const eff = resolveLocationLicense(tenantLicense, assignedLocationObj);
+      if (!eff.isLicensed) {
+        return (
+          <LicenseExpired
+            tenantId={profile.tenant_id}
+            tenantName={effectiveTenantName ?? undefined}
+            locationName={assignedLocationObj.name}
+            expiresAt={eff.expiresAt}
+            locations={locations}
+            canRenew={false}
+            onRefresh={async () => { await Promise.all([onRefreshLicense(), refetchLocations()]); }}
+            onSignOut={async () => { await signOut(); }}
+          />
+        );
+      }
+    }
+
+    // Company has no active company license and no licensed boutique at all
+    if (licensedLocations.length === 0) {
+      return (
+        <LicenseExpired
+          tenantId={profile.tenant_id}
+          tenantName={effectiveTenantName ?? undefined}
+          locationName={!isAdmin ? (assignedLocationObj?.name ?? null) : null}
+          expiresAt={tenantLicense?.license_expires_at ?? null}
+          locations={locations}
+          canRenew={isAdmin}
+          onRefresh={async () => { await Promise.all([onRefreshLicense(), refetchLocations()]); }}
+          onSignOut={async () => { await signOut(); }}
+        />
+      );
+    }
+  }
+
+  const isSelectedLocationExpiredForAdmin =
+    shouldCheckLicense &&
+    !companyLicenseIsActive &&
+    isAdmin &&
+    selectedLocationObj != null &&
+    !resolveLocationLicense(tenantLicense, selectedLocationObj).isLicensed &&
+    route.page !== 'licenses' &&
+    route.page !== 'settings' &&
+    route.page !== 'admin-users';
 
   const isPosPage = route.page === 'pos' || route.page === 'order-form';
 
@@ -1187,7 +1289,39 @@ function AppShell({
               </div>
             )}
             <div className={isPosPage ? 'flex flex-1 min-h-0 flex-col overflow-hidden' : ''}>
-              {renderPage()}
+              {isSelectedLocationExpiredForAdmin && selectedLocationObj ? (
+                <div className="mx-auto my-8 max-w-lg rounded-2xl border border-amber-200 bg-white p-6 text-center shadow-sm space-y-4">
+                  <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-amber-100 text-amber-600">
+                    <ShieldAlert className="h-6 w-6" />
+                  </div>
+                  <div className="space-y-1">
+                    <h2 className="text-base font-bold text-slate-900">
+                      Licence expirée pour « {selectedLocationObj.name} »
+                    </h2>
+                    <p className="text-sm text-slate-600">
+                      Cette boutique ne dispose pas d’une licence d’exploitation active. Renouvelez-la via Global Monnaie (10 000 F / mois, 50 000 F / semestre ou 100 000 F / an) ou activez la licence globale de l’entreprise.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => navigate({ page: 'licenses' })}
+                      className="rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-500 transition"
+                    >
+                      Renouveler via Global Monnaie
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveLocationId(licensedLocations[0]?.id ?? null)}
+                      className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-100 transition"
+                    >
+                      Revenir à une boutique active
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                renderPage()
+              )}
             </div>
           </div>
         </main>
@@ -1199,7 +1333,8 @@ function AppShell({
 export default function App() {
   usePwaUpdate();
   const { session, profile, loading, signIn, signUp, signOut, refreshProfile } = useAuth();
-  const [tenantInfo, setTenantInfo] = useState<{ name: string; license_expires_at: string | null } | null>(null);
+  const [tenantInfo, setTenantInfo] = useState<{ name: string; active: boolean; license_expires_at: string | null } | null>(null);
+  const [tenantLoaded, setTenantLoaded] = useState(false);
 
   const sessionUserId = session?.user?.id ?? null;
   useEffect(() => {
@@ -1211,27 +1346,52 @@ export default function App() {
   const profileRole = profile?.role ?? null;
   const profileTenantId = profile?.tenant_id ?? null;
 
-  useEffect(() => {
+  const fetchTenantInfo = useCallback(async () => {
     if (!profileId || profileRole === 'super_admin' || !profileTenantId) {
       setTenantInfo(prev => (prev === null ? prev : null));
+      setTenantLoaded(true);
       return;
     }
-    Promise.resolve(supabase.from('tenants').select('name, license_expires_at').eq('id', profileTenantId).maybeSingle())
-      .then(async ({ data }) => {
-        const info = data as { name: string; license_expires_at: string | null } | null;
-        setTenantInfo(prev =>
-          prev?.name === info?.name && prev?.license_expires_at === info?.license_expires_at ? prev : info,
-        );
-        if (info) await cacheMeta('tenant_info', info);
-      })
-      .catch(async () => {
-        const cached = await getCachedMeta<{ name: string; license_expires_at: string | null }>('tenant_info');
-        const next = cached ?? null;
-        setTenantInfo(prev =>
-          prev?.name === next?.name && prev?.license_expires_at === next?.license_expires_at ? prev : next,
-        );
-      });
+    try {
+      const { data } = await supabase
+        .from('tenants')
+        .select('name, active, license_expires_at')
+        .eq('id', profileTenantId)
+        .maybeSingle();
+      const info = data as { name: string; active: boolean; license_expires_at: string | null } | null;
+      setTenantInfo(prev =>
+        prev?.name === info?.name &&
+        prev?.active === info?.active &&
+        prev?.license_expires_at === info?.license_expires_at
+          ? prev
+          : info,
+      );
+      if (info) await cacheMeta('tenant_info', info);
+    } catch {
+      const cached = await getCachedMeta<{ name: string; active?: boolean; license_expires_at: string | null }>('tenant_info');
+      const next = cached ? { name: cached.name, active: cached.active ?? true, license_expires_at: cached.license_expires_at } : null;
+      setTenantInfo(prev =>
+        prev?.name === next?.name &&
+        prev?.active === next?.active &&
+        prev?.license_expires_at === next?.license_expires_at
+          ? prev
+          : next,
+      );
+    } finally {
+      setTenantLoaded(true);
+    }
   }, [profileId, profileRole, profileTenantId]);
+
+  useEffect(() => {
+    setTenantLoaded(false);
+    void fetchTenantInfo();
+  }, [fetchTenantInfo]);
+
+  useEffect(() => {
+    const onLicenseUpdated = () => { void fetchTenantInfo(); };
+    window.addEventListener('stocklite:license-updated', onLicenseUpdated);
+    return () => window.removeEventListener('stocklite:license-updated', onLicenseUpdated);
+  }, [fetchTenantInfo]);
 
   let content: React.ReactNode;
 
@@ -1311,7 +1471,17 @@ export default function App() {
       />
     );
   } else {
-    content = <AppShell profile={profile} signOut={signOut} tenantName={tenantInfo?.name ?? null} onRefreshProfile={refreshProfile} />;
+    content = (
+      <AppShell
+        profile={profile}
+        signOut={signOut}
+        tenantName={tenantInfo?.name ?? null}
+        tenantLicense={tenantInfo}
+        tenantLicenseLoaded={tenantLoaded}
+        onRefreshLicense={fetchTenantInfo}
+        onRefreshProfile={refreshProfile}
+      />
+    );
   }
 
   return (

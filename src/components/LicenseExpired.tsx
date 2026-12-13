@@ -1,31 +1,117 @@
-import { ShieldAlert, LogOut } from 'lucide-react';
+import { useState } from 'react';
+import { ShieldAlert, LogOut, RefreshCw, Smartphone, Store } from 'lucide-react';
+import type { SalesLocation } from '../types';
+import { useLicenseRenewal } from '../hooks/useLicenseRenewal';
+import { GlobalMonnaieRenewalForm } from './LicensesPage';
 
 interface LicenseExpiredProps {
+  tenantId?: string | null;
   tenantName?: string;
+  locationName?: string | null;
   expiresAt?: string | null;
+  locations?: SalesLocation[];
+  canRenew?: boolean;
+  onRefresh?: () => Promise<void> | void;
   onSignOut: () => void;
 }
 
-export function LicenseExpired({ tenantName, expiresAt, onSignOut }: LicenseExpiredProps) {
+export function LicenseExpired({
+  tenantId,
+  tenantName,
+  locationName,
+  expiresAt,
+  locations = [],
+  canRenew = false,
+  onRefresh,
+  onSignOut,
+}: LicenseExpiredProps) {
+  const { plans, submitting, initiatePayment } = useLicenseRenewal(canRenew ? tenantId : null);
+  const [showRenewal, setShowRenewal] = useState(canRenew);
+  const [checking, setChecking] = useState(false);
+
+  async function handleCheckStatus() {
+    if (!onRefresh) return;
+    setChecking(true);
+    try {
+      await onRefresh();
+    } finally {
+      setChecking(false);
+    }
+  }
+
   return (
-    <div className="min-h-screen bg-gradient-to-br from-gray-50 to-gray-100 flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl shadow-xl border border-gray-200 max-w-md w-full p-8 text-center space-y-5">
-        <div className="mx-auto w-16 h-16 rounded-full bg-amber-100 flex items-center justify-center">
-          <ShieldAlert className="h-8 w-8 text-amber-600" />
+    <div className="min-h-screen bg-gradient-to-br from-slate-50 to-slate-100 flex items-center justify-center p-4">
+      <div className={`bg-white rounded-2xl shadow-xl border border-slate-200 w-full p-6 sm:p-8 space-y-5 ${showRenewal && canRenew ? 'max-w-2xl' : 'max-w-md text-center'}`}>
+        <div className={showRenewal && canRenew ? 'flex items-start gap-4' : 'space-y-4 text-center'}>
+          <div className={`w-14 h-14 rounded-2xl bg-amber-100 flex items-center justify-center shrink-0 ${showRenewal && canRenew ? '' : 'mx-auto'}`}>
+            <ShieldAlert className="h-7 w-7 text-amber-600" />
+          </div>
+          <div className="space-y-1.5 flex-1">
+            <h1 className="text-xl font-bold text-slate-900">
+              {locationName ? `Licence expirée — ${locationName}` : 'Licence d’exploitation expirée'}
+            </h1>
+            {tenantName && (
+              <p className="text-xs text-slate-500">
+                Entreprise : <span className="font-semibold text-slate-700">{tenantName}</span>
+                {locationName && (
+                  <span className="ml-2 inline-flex items-center gap-1 text-blue-700 font-semibold">
+                    <Store className="h-3 w-3" /> {locationName}
+                  </span>
+                )}
+              </p>
+            )}
+            <p className="text-slate-600 text-sm leading-relaxed">
+              {locationName
+                ? `La licence d'exploitation de la boutique « ${locationName} » n'est plus active`
+                : "Votre licence d'exploitation StockLite n'est plus active"}
+              {expiresAt && ` (expirée le ${new Date(expiresAt).toLocaleDateString('fr-FR', { day: '2-digit', month: 'long', year: 'numeric' })})`}.
+              {canRenew
+                ? ' Renouvelez directement ci-dessous via Global Monnaie (10 000 F / mois, 50 000 F / semestre ou 100 000 F / an).'
+                : " Contactez l'administrateur de votre entreprise pour renouveler la licence."}
+            </p>
+          </div>
         </div>
-        <h1 className="text-xl font-bold text-gray-900">Licence expirée</h1>
-        {tenantName && (
-          <p className="text-sm text-gray-500">Entreprise : <span className="font-medium text-gray-700">{tenantName}</span></p>
+
+        {canRenew && tenantId && showRenewal && (
+          <div className="border-t border-slate-200 pt-5">
+            <GlobalMonnaieRenewalForm
+              tenantId={tenantId}
+              locations={locations}
+              plans={plans}
+              submitting={submitting}
+              onSubmitPayment={initiatePayment}
+              compact
+            />
+          </div>
         )}
-        <p className="text-gray-600 text-sm leading-relaxed">
-          Votre licence d'utilisation de Stocklite a expiré
-          {expiresAt && ` le ${new Date(expiresAt).toLocaleDateString('fr-FR', { day: '2-digit', month: 'long', year: 'numeric' })}`}.
-          Veuillez contacter l'administrateur pour renouveler votre abonnement.
-        </p>
-        <div className="pt-2">
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-4">
+          <div className="flex flex-wrap items-center gap-2">
+            {canRenew && tenantId && !showRenewal && (
+              <button
+                type="button"
+                onClick={() => setShowRenewal(true)}
+                className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-500 transition"
+              >
+                <Smartphone className="h-4 w-4" /> Renouveler via Global Monnaie
+              </button>
+            )}
+            {onRefresh && (
+              <button
+                type="button"
+                disabled={checking}
+                onClick={() => void handleCheckStatus()}
+                className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 transition disabled:opacity-50"
+              >
+                <RefreshCw className={`h-4 w-4 ${checking ? 'animate-spin' : ''}`} />
+                {checking ? 'Vérification…' : 'Vérifier mon accès'}
+              </button>
+            )}
+          </div>
           <button
+            type="button"
             onClick={onSignOut}
-            className="inline-flex items-center gap-2 rounded-lg bg-gray-100 px-5 py-2.5 text-sm font-medium text-gray-700 hover:bg-gray-200 transition"
+            className="inline-flex items-center gap-2 rounded-xl bg-slate-100 px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-200 transition"
           >
             <LogOut className="h-4 w-4" /> Se déconnecter
           </button>

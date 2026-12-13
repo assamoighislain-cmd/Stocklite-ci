@@ -9,6 +9,8 @@ export interface SalesLocation {
   phone: string;
   active: boolean;
   sort_order: number;
+  license_expires_at?: string | null;
+  tenant_id?: string | null;
   created_at: string;
 }
 
@@ -606,6 +608,8 @@ export interface Deconditioning {
 }
 
 export type SubscriptionStatus = 'pending' | 'active' | 'expired' | 'cancelled';
+export type LicenseScope = 'tenant' | 'location';
+export type LicensePaymentStatus = 'pending' | 'paid' | 'failed' | 'cancelled';
 
 export interface LicensePlan {
   id: string;
@@ -615,6 +619,7 @@ export interface LicensePlan {
   currency: string;
   active: boolean;
   sort_order: number;
+  scope?: LicenseScope;
   created_at: string;
   updated_at: string;
 }
@@ -622,6 +627,8 @@ export interface LicensePlan {
 export interface Subscription {
   id: string;
   tenant_id: string;
+  location_id?: string | null;
+  scope?: LicenseScope;
   amount: number;
   currency: string;
   payment_method: string;
@@ -632,6 +639,32 @@ export interface Subscription {
   plan_id: string | null;
   plan?: LicensePlan | null;
   created_at: string;
+}
+
+export interface LicensePayment {
+  id: string;
+  tenant_id: string;
+  location_id?: string | null;
+  scope?: LicenseScope;
+  plan_id?: string | null;
+  amount: number;
+  currency: string;
+  plan: string;
+  duration_days: number;
+  geniuspay_reference: string | null;
+  status: LicensePaymentStatus;
+  payment_method: string | null;
+  provider?: string | null;
+  payer_phone?: string | null;
+  payment_url?: string | null;
+  subscription_id?: string | null;
+  license_created?: boolean;
+  validated_by?: string | null;
+  rejection_reason?: string | null;
+  created_by?: string | null;
+  paid_at?: string | null;
+  created_at: string;
+  updated_at?: string;
 }
 
 export interface SalesContract {

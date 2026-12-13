@@ -34,9 +34,10 @@ interface SettingsPageProps {
   onSave: (d: Omit<CompanySettings, 'id'>) => Promise<void>;
   tenantId: string | null;
   activeContract: SalesContract | null;
+  onOpenLicenses?: () => void;
 }
 
-export function SettingsPage({ settings, onSave, tenantId, activeContract }: SettingsPageProps) {
+export function SettingsPage({ settings, onSave, tenantId, activeContract, onOpenLicenses }: SettingsPageProps) {
   const [form, setForm] = useState({
     name: settings?.name ?? '',
     address: settings?.address ?? '',
@@ -312,6 +313,20 @@ export function SettingsPage({ settings, onSave, tenantId, activeContract }: Set
             <div className="flex items-start gap-2 text-xs text-amber-600 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
               <AlertTriangle className="h-4 w-4 flex-shrink-0 mt-0.5" />
               <span>Votre licence expire bientôt. Renouvelez dès maintenant pour éviter toute interruption de service.</span>
+            </div>
+          )}
+          {onOpenLicenses && (
+            <div className="flex items-center justify-between gap-3 pt-1">
+              <p className="text-xs text-gray-500">
+                Licences par boutique (10 000 F / mois · 50 000 F / semestre · 100 000 F / an) et renouvellement Global Monnaie.
+              </p>
+              <button
+                type="button"
+                onClick={onOpenLicenses}
+                className="shrink-0 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-500 transition"
+              >
+                Gérer / Renouveler
+              </button>
             </div>
           )}
 

@@ -4,15 +4,22 @@ import {
   Pencil, AlertTriangle, Clock, Shield, ChevronRight, X, Search,
   TrendingUp, ArrowUpRight, UserPlus, Eye, EyeOff,
   ShoppingCart, FileText, Package, MapPin, Activity, Trash2,
+  Store, Smartphone, CheckCircle2, Sparkles,
 } from 'lucide-react';
 import { useTenants, type RevenueStats } from '../hooks/useTenants';
-import type { LicensePlan } from '../types';
+import type { LicensePayment, SalesLocation } from '../types';
 import { supabase } from '../lib/supabase';
 import type { Tenant, Subscription, UserProfile, UserStatus } from '../types';
 import { ROLE_LABELS, STATUS_USER_LABELS } from '../types';
 import { translateError } from '../lib/translateError';
+import {
+  BOUTIQUE_LICENSE_TIERS,
+  formatLicenseCurrency,
+  getProviderLabel,
+  resolveLocationLicense,
+} from '../lib/license';
 
-type Tab = 'dashboard' | 'tenants' | 'detail' | 'activity' | 'revenue';
+type Tab = 'dashboard' | 'tenants' | 'detail' | 'payments' | 'activity' | 'revenue';
 
 function slugify(text: string): string {
   return text.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || `tenant-${Date.now().toString(36)}`;
@@ -57,9 +64,11 @@ function StatCard({ icon: Icon, label, value, sub, bg, iconColor }: {
 
 export function TenantsPage() {
   const {
-    tenants, subscriptions, plans, loading,
+    tenants, subscriptions, plans, licensePayments, tenantLocations, loading,
     createTenant, updateTenant, deleteTenant, createSubscription, deleteSubscription,
-    fetchSubscriptions, fetchPlans, assignUserToTenant, createTenantUser,
+    validateLicensePayment, rejectLicensePayment,
+    fetchSubscriptions, fetchPlans, fetchLicensePayments, fetchTenantLocations,
+    assignUserToTenant, createTenantUser,
     fetchTenantActivity, deleteUser, updateTenantUserRole, updateTenantUserStatus,
     fetchRevenueStats,
   } = useTenants();
@@ -69,7 +78,16 @@ export function TenantsPage() {
   const [showForm, setShowForm] = useState(false);
   const [editTenant, setEditTenant] = useState<Tenant | null>(null);
   const [form, setForm] = useState({ name: '', max_users: '5' });
-  const [subForm, setSubForm] = useState({ plan_id: '', amount: '', starts_at: '', ends_at: '', payment_method: 'orange_money', payment_reference: '' });
+  const [subForm, setSubForm] = useState({
+    scope: 'tenant' as 'tenant' | 'location',
+    location_id: '',
+    plan_id: '',
+    amount: '',
+    starts_at: '',
+    ends_at: '',
+    payment_method: 'wave',
+    payment_reference: '',
+  });
   const [showSubForm, setShowSubForm] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -80,13 +98,28 @@ export function TenantsPage() {
     supabase.from('user_profiles').select('*').then(({ data }) => setAllUsers((data ?? []) as UserProfile[]));
   }, []);
 
-  useEffect(() => { fetchPlans().catch(() => {}); }, [fetchPlans]);
+  useEffect(() => {
+    fetchPlans().catch(() => {});
+    fetchLicensePayments().catch(() => {});
+    fetchTenantLocations().catch(() => {});
+  }, [fetchPlans, fetchLicensePayments, fetchTenantLocations]);
 
   const selected = useMemo(() => tenants.find(t => t.id === selectedId) ?? null, [tenants, selectedId]);
+  const selectedLocations = useMemo(
+    () => tenantLocations.filter(l => l.tenant_id === selectedId),
+    [tenantLocations, selectedId],
+  );
+  const pendingPaymentsCount = useMemo(
+    () => licensePayments.filter(p => p.status === 'pending').length,
+    [licensePayments],
+  );
 
   useEffect(() => {
-    if (selectedId) fetchSubscriptions(selectedId);
-  }, [selectedId, fetchSubscriptions]);
+    if (selectedId) {
+      fetchSubscriptions(selectedId);
+      fetchTenantLocations();
+    }
+  }, [selectedId, fetchSubscriptions, fetchTenantLocations]);
 
   const stats = useMemo(() => {
     const active = tenants.filter(t => licenseStatus(t) === 'active').length;
@@ -104,6 +137,36 @@ export function TenantsPage() {
   function openDetail(id: string) {
     setSelectedId(id);
     setTab('detail');
+  }
+
+  function openSubscriptionModal(scope: 'tenant' | 'location' = 'tenant', locationId = '') {
+    const todayStr = new Date().toISOString().split('T')[0];
+    if (scope === 'location') {
+      const defaultTier = BOUTIQUE_LICENSE_TIERS[0];
+      const endsAt = new Date(Date.now() + defaultTier.duration_days * 86_400_000).toISOString().split('T')[0];
+      setSubForm({
+        scope: 'location',
+        location_id: locationId || selectedLocations[0]?.id || '',
+        plan_id: '',
+        amount: String(defaultTier.price),
+        starts_at: todayStr,
+        ends_at: endsAt,
+        payment_method: 'wave',
+        payment_reference: '',
+      });
+    } else {
+      setSubForm({
+        scope: 'tenant',
+        location_id: '',
+        plan_id: '',
+        amount: '',
+        starts_at: todayStr,
+        ends_at: new Date(Date.now() + 30 * 86_400_000).toISOString().split('T')[0],
+        payment_method: 'wave',
+        payment_reference: '',
+      });
+    }
+    setShowSubForm(true);
   }
 
   async function handleCreate(e: React.FormEvent) {
@@ -141,6 +204,19 @@ export function TenantsPage() {
     setSubForm(f => ({ ...f, plan_id: planId, amount: String(plan.price), starts_at: todayStr, ends_at: endsAt }));
   }
 
+  function selectBoutiqueTier(durationDays: number, price: number) {
+    const todayStr = new Date().toISOString().split('T')[0];
+    const endsAt = new Date(Date.now() + durationDays * 86_400_000).toISOString().split('T')[0];
+    const matchingPlan = plans.find(p => p.scope === 'location' && p.duration_days === durationDays);
+    setSubForm(f => ({
+      ...f,
+      plan_id: matchingPlan?.id ?? '',
+      amount: String(price),
+      starts_at: todayStr,
+      ends_at: endsAt,
+    }));
+  }
+
   async function handleSubscription(e: React.FormEvent) {
     e.preventDefault();
     if (!selectedId) return;
@@ -148,6 +224,8 @@ export function TenantsPage() {
     try {
       await createSubscription({
         tenant_id: selectedId,
+        scope: subForm.scope,
+        location_id: subForm.scope === 'location' ? (subForm.location_id || null) : null,
         amount: Number(subForm.amount),
         starts_at: subForm.starts_at,
         ends_at: subForm.ends_at,
@@ -156,7 +234,6 @@ export function TenantsPage() {
         plan_id: subForm.plan_id || null,
       });
       setShowSubForm(false);
-      setSubForm({ plan_id: '', amount: '', starts_at: '', ends_at: '', payment_method: 'orange_money', payment_reference: '' });
     } catch (err) { setError(err instanceof Error ? translateError(err.message) : 'Erreur'); }
     setSaving(false);
   }
@@ -251,6 +328,15 @@ export function TenantsPage() {
               <Building2 className="h-3.5 w-3.5" /> {selected.name}
             </button>
           )}
+          <button onClick={() => { setTab('payments'); fetchLicensePayments().catch(() => {}); }}
+            className={`px-4 py-2 rounded-lg text-sm font-medium transition flex items-center gap-1.5 ${tab === 'payments' ? 'bg-blue-600 text-white shadow-sm' : 'text-gray-600 hover:bg-gray-100'}`}>
+            <Smartphone className="h-3.5 w-3.5" /> Règlements
+            {pendingPaymentsCount > 0 && (
+              <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${tab === 'payments' ? 'bg-white text-blue-700' : 'bg-amber-500 text-white'}`}>
+                {pendingPaymentsCount}
+              </span>
+            )}
+          </button>
           <button onClick={() => setTab('activity')}
             className={`px-4 py-2 rounded-lg text-sm font-medium transition flex items-center gap-1 ${tab === 'activity' ? 'bg-blue-600 text-white shadow-sm' : 'text-gray-600 hover:bg-gray-100'}`}>
             <Activity className="h-3.5 w-3.5" /> Activité
@@ -458,9 +544,14 @@ export function TenantsPage() {
         <TenantDetail
           tenant={selected}
           allUsers={allUsers}
+          locations={selectedLocations}
           subscriptions={subscriptions.filter(s => s.tenant_id === selected.id)}
           onEdit={() => { setEditTenant(selected); setForm({ name: selected.name, max_users: String(selected.max_users ?? 5) }); setShowForm(true); }}
-          onAddSub={() => setShowSubForm(true)}
+          onAddSub={() => openSubscriptionModal('tenant')}
+          onAddBoutiqueSub={(locId) => openSubscriptionModal('location', locId)}
+          onDisableCompanyLicense={async () => {
+            await updateTenant(selected.id, { license_expires_at: null });
+          }}
           onDeleteSub={async (id) => { await deleteSubscription(id); }}
           onAssign={uid => handleAssignUser(uid, selected.id)}
           onUnassign={handleUnassignUser}
@@ -539,6 +630,18 @@ export function TenantsPage() {
         </div>
       )}
 
+      {/* ─── GLOBAL MONNAIE PAYMENTS TAB ─── */}
+      {tab === 'payments' && (
+        <LicensePaymentsTab
+          payments={licensePayments}
+          tenants={tenants}
+          locations={tenantLocations}
+          onValidate={validateLicensePayment}
+          onReject={rejectLicensePayment}
+          onRefresh={async () => { await fetchLicensePayments(); }}
+        />
+      )}
+
       {/* ─── ACTIVITY TAB ─── */}
       {tab === 'activity' && (
         <TenantActivity tenants={tenants} fetchActivity={fetchTenantActivity} />
@@ -562,31 +665,116 @@ export function TenantsPage() {
             </div>
 
             <form onSubmit={handleSubscription} className="space-y-4">
+            {/* Scope switcher: Company vs Boutique */}
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setSubForm(f => ({ ...f, scope: 'tenant', location_id: '', plan_id: '' }))}
+                className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-xs font-bold transition ${
+                  subForm.scope === 'tenant'
+                    ? 'border-emerald-600 bg-emerald-50 text-emerald-800 ring-2 ring-emerald-200'
+                    : 'border-gray-200 text-gray-600 hover:bg-gray-50'
+                }`}
+              >
+                <Building2 className="h-4 w-4" /> Licence entreprise
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const defaultTier = BOUTIQUE_LICENSE_TIERS[0];
+                  const todayStr = new Date().toISOString().split('T')[0];
+                  const endsAt = new Date(Date.now() + defaultTier.duration_days * 86_400_000).toISOString().split('T')[0];
+                  setSubForm(f => ({
+                    ...f,
+                    scope: 'location',
+                    location_id: f.location_id || selectedLocations[0]?.id || '',
+                    plan_id: '',
+                    amount: String(defaultTier.price),
+                    starts_at: todayStr,
+                    ends_at: endsAt,
+                  }));
+                }}
+                className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-xs font-bold transition ${
+                  subForm.scope === 'location'
+                    ? 'border-blue-600 bg-blue-50 text-blue-800 ring-2 ring-blue-200'
+                    : 'border-gray-200 text-gray-600 hover:bg-gray-50'
+                }`}
+              >
+                <Store className="h-4 w-4" /> Licence boutique
+              </button>
+            </div>
+
+            {subForm.scope === 'location' && (
+              <div>
+                <label className="block text-xs font-semibold text-gray-500 mb-1.5">Boutique concernée *</label>
+                {selectedLocations.length === 0 ? (
+                  <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                    Aucune boutique enregistrée pour cette entreprise.
+                  </p>
+                ) : (
+                  <select
+                    required
+                    value={subForm.location_id}
+                    onChange={e => setSubForm(f => ({ ...f, location_id: e.target.value }))}
+                    className="w-full rounded-lg border border-gray-300 px-3 py-2.5 text-sm focus:border-blue-500 outline-none"
+                  >
+                    {selectedLocations.map(loc => (
+                      <option key={loc.id} value={loc.id}>{loc.name}</option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            )}
+
             {/* Plan selector */}
             <div>
-              <label className="block text-xs font-semibold text-gray-500 mb-2">Choisir un plan</label>
-              <div className="grid grid-cols-3 gap-2">
-                {plans.length === 0 && (
-                  <p className="col-span-3 text-sm text-gray-400 text-center py-3">Chargement des plans...</p>
-                )}
-                {plans.map(p => {
-                  const selectedPlan = subForm.plan_id === p.id;
-                  return (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => selectPlan(p.id)}
-                      className={`rounded-xl border p-3 text-center transition ${selectedPlan ? 'border-blue-500 bg-blue-50 ring-2 ring-blue-200' : 'border-gray-200 hover:border-gray-300'}`}
-                    >
-                      <p className="text-sm font-bold text-gray-900">{p.name}</p>
-                      <p className="text-xs text-gray-500 mt-0.5">{p.duration_days} jours</p>
-                      <p className="text-sm font-semibold text-emerald-600 mt-1">
-                        {p.price === 0 ? 'Gratuit' : `${new Intl.NumberFormat('fr-FR').format(p.price)} F`}
-                      </p>
-                    </button>
-                  );
-                })}
-              </div>
+              <label className="block text-xs font-semibold text-gray-500 mb-2">
+                {subForm.scope === 'location' ? 'Tarifs licence par boutique' : 'Choisir un plan entreprise'}
+              </label>
+              {subForm.scope === 'location' ? (
+                <div className="grid grid-cols-3 gap-2">
+                  {BOUTIQUE_LICENSE_TIERS.map(tier => {
+                    const isPicked = Number(subForm.amount) === tier.price;
+                    return (
+                      <button
+                        key={tier.key}
+                        type="button"
+                        onClick={() => selectBoutiqueTier(tier.duration_days, tier.price)}
+                        className={`rounded-xl border p-3 text-center transition ${isPicked ? 'border-blue-500 bg-blue-50 ring-2 ring-blue-200' : 'border-gray-200 hover:border-gray-300'}`}
+                      >
+                        <p className="text-sm font-bold text-gray-900">{tier.label}</p>
+                        <p className="text-xs text-gray-500 mt-0.5">{tier.duration_days} jours</p>
+                        <p className="text-sm font-semibold text-emerald-600 mt-1">
+                          {new Intl.NumberFormat('fr-FR').format(tier.price)} F
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="grid grid-cols-3 gap-2">
+                  {plans.filter(p => (p.scope ?? 'tenant') === 'tenant').length === 0 && (
+                    <p className="col-span-3 text-sm text-gray-400 text-center py-3">Aucun plan entreprise configuré.</p>
+                  )}
+                  {plans.filter(p => (p.scope ?? 'tenant') === 'tenant').map(p => {
+                    const selectedPlan = subForm.plan_id === p.id;
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => selectPlan(p.id)}
+                        className={`rounded-xl border p-3 text-center transition ${selectedPlan ? 'border-blue-500 bg-blue-50 ring-2 ring-blue-200' : 'border-gray-200 hover:border-gray-300'}`}
+                      >
+                        <p className="text-sm font-bold text-gray-900">{p.name}</p>
+                        <p className="text-xs text-gray-500 mt-0.5">{p.duration_days} jours</p>
+                        <p className="text-sm font-semibold text-emerald-600 mt-1">
+                          {p.price === 0 ? 'Gratuit' : `${new Intl.NumberFormat('fr-FR').format(p.price)} F`}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             {/* Custom dates toggle */}
@@ -610,19 +798,19 @@ export function TenantsPage() {
                 <label className="block text-xs font-semibold text-gray-500 mb-1.5">Mode de paiement</label>
                 <select value={subForm.payment_method} onChange={e => setSubForm(f => ({ ...f, payment_method: e.target.value }))}
                   className="w-full rounded-lg border border-gray-300 px-3 py-2.5 text-sm focus:border-blue-500 outline-none">
-                  <option value="orange_money">Orange Money</option>
                   <option value="wave">Wave</option>
+                  <option value="orange_money">Orange Money</option>
                   <option value="mtn_money">MTN Money</option>
                   <option value="moov_money">Moov Money</option>
                   <option value="virement">Virement</option>
-                  <option value="especes">Especes</option>
+                  <option value="especes">Espèces</option>
                   <option value="autre">Autre</option>
                 </select>
               </div>
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-semibold text-gray-500 mb-1.5">Debut</label>
+                <label className="block text-xs font-semibold text-gray-500 mb-1.5">Début</label>
                 <input type="date" required value={subForm.starts_at} onChange={e => setSubForm(f => ({ ...f, starts_at: e.target.value }))}
                   className="w-full rounded-lg border border-gray-300 px-3 py-2.5 text-sm focus:border-blue-500 outline-none" />
               </div>
@@ -633,15 +821,15 @@ export function TenantsPage() {
               </div>
             </div>
             <div>
-              <label className="block text-xs font-semibold text-gray-500 mb-1.5">Reference paiement</label>
+              <label className="block text-xs font-semibold text-gray-500 mb-1.5">Référence paiement</label>
               <input type="text" value={subForm.payment_reference} onChange={e => setSubForm(f => ({ ...f, payment_reference: e.target.value }))}
-                placeholder="Numero de transaction..."
+                placeholder="Numéro de transaction..."
                 className="w-full rounded-lg border border-gray-300 px-3 py-2.5 text-sm focus:border-blue-500 outline-none" />
             </div>
             <div className="flex gap-2 pt-2">
-              <button type="submit" disabled={saving}
+              <button type="submit" disabled={saving || (subForm.scope === 'location' && selectedLocations.length === 0)}
                 className="flex-1 rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-50 transition">
-                {saving ? 'Enregistrement...' : 'Enregistrer l\'abonnement'}
+                {saving ? 'Enregistrement...' : subForm.scope === 'location' ? 'Activer la licence boutique' : 'Activer la licence entreprise'}
               </button>
               <button type="button" onClick={() => setShowSubForm(false)}
                 className="rounded-lg bg-gray-100 px-4 py-2.5 text-sm text-gray-600 hover:bg-gray-200 transition">Annuler</button>
@@ -930,12 +1118,19 @@ function MiniStat({ icon: Icon, label, value, sub }: { icon: React.ElementType; 
 
 /* ─── TENANT DETAIL SUB-COMPONENT ─── */
 
-function TenantDetail({ tenant, allUsers, subscriptions, onEdit, onAddSub, onDeleteSub, onAssign, onUnassign, onCreateUser, onDeleteUser, onUpdateRole, onUpdateStatus, onDeleteTenant, saving }: {
+function TenantDetail({
+  tenant, allUsers, locations, subscriptions,
+  onEdit, onAddSub, onAddBoutiqueSub, onDisableCompanyLicense,
+  onDeleteSub, onAssign, onUnassign, onCreateUser, onDeleteUser, onUpdateRole, onUpdateStatus, onDeleteTenant, saving,
+}: {
   tenant: Tenant;
   allUsers: UserProfile[];
+  locations: SalesLocation[];
   subscriptions: Subscription[];
   onEdit: () => void;
   onAddSub: () => void;
+  onAddBoutiqueSub: (locId: string) => void;
+  onDisableCompanyLicense: () => Promise<void>;
   onDeleteSub: (id: string) => Promise<void>;
   onAssign: (uid: string) => void;
   onUnassign: (uid: string) => void;
@@ -950,6 +1145,9 @@ function TenantDetail({ tenant, allUsers, subscriptions, onEdit, onAddSub, onDel
   const [newUser, setNewUser] = useState({ email: '', password: '', full_name: '', role: 'caissier' });
   const [showPwd, setShowPwd] = useState(false);
   const [localError, setLocalError] = useState('');
+  const [confirmDisableCompany, setConfirmDisableCompany] = useState(false);
+  const [confirmDeleteSubId, setConfirmDeleteSubId] = useState<string | null>(null);
+  const [disablingCompany, setDisablingCompany] = useState(false);
 
   const status = licenseStatus(tenant);
   const cfg = STATUS_CONFIG[status];
@@ -1004,15 +1202,52 @@ function TenantDetail({ tenant, allUsers, subscriptions, onEdit, onAddSub, onDel
         <div className="border-t border-gray-100 px-5 py-3 bg-gray-50 flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
           <div className="flex items-center gap-2 text-gray-600">
             <Calendar className="h-4 w-4 text-gray-400" />
-            <span>Expire le :</span>
+            <span>Licence entreprise :</span>
             <span className="font-semibold">
-              {tenant.license_expires_at ? new Date(tenant.license_expires_at).toLocaleDateString('fr-FR', { day: '2-digit', month: 'long', year: 'numeric' }) : 'Non definie'}
+              {tenant.license_expires_at ? new Date(tenant.license_expires_at).toLocaleDateString('fr-FR', { day: '2-digit', month: 'long', year: 'numeric' }) : 'Non activée (mode par boutique)'}
             </span>
           </div>
           {days !== null && (
             <span className={`font-semibold ${days < 0 ? 'text-red-600' : days <= 30 ? 'text-amber-600' : 'text-emerald-600'}`}>
               {days < 0 ? `${Math.abs(days)} jours de retard` : days === 0 ? "Expire aujourd'hui" : `${days} jours restants`}
             </span>
+          )}
+          {tenant.license_expires_at && (
+            confirmDisableCompany ? (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={disablingCompany}
+                  onClick={async () => {
+                    setDisablingCompany(true);
+                    try {
+                      await onDisableCompanyLicense();
+                      setConfirmDisableCompany(false);
+                    } finally {
+                      setDisablingCompany(false);
+                    }
+                  }}
+                  className="rounded-lg bg-amber-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
+                >
+                  {disablingCompany ? 'Désactivation…' : 'Confirmer mode boutique'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDisableCompany(false)}
+                  className="rounded-lg border border-gray-200 bg-white px-2 py-1 text-xs text-gray-500 hover:bg-gray-100"
+                >
+                  Annuler
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmDisableCompany(true)}
+                className="text-xs font-medium text-amber-700 hover:underline"
+              >
+                Passer en mode licence par boutique
+              </button>
+            )
           )}
           <div className="flex items-center gap-2 ml-auto">
             <Users className="h-4 w-4 text-gray-400" />
@@ -1029,6 +1264,79 @@ function TenantDetail({ tenant, allUsers, subscriptions, onEdit, onAddSub, onDel
             />
           </div>
         </div>
+      </div>
+
+      {/* Boutiques licenses card */}
+      <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
+        <div className="px-5 py-4 border-b border-gray-100 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="font-bold text-gray-900 flex items-center gap-2">
+              <Store className="h-4 w-4 text-blue-600" /> Licences d’exploitation par boutique ({locations.length})
+            </h3>
+            <p className="text-xs text-gray-500 mt-0.5">
+              10 000 F / mois · 50 000 F / semestre · 100 000 F / an — La licence entreprise activée prime sur les licences par boutique.
+            </p>
+          </div>
+          {locations.length > 0 && (
+            <button
+              type="button"
+              onClick={() => onAddBoutiqueSub(locations[0].id)}
+              className="flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-500 transition"
+            >
+              <Plus className="h-3.5 w-3.5" /> Licence boutique
+            </button>
+          )}
+        </div>
+        {locations.length === 0 ? (
+          <div className="p-6 text-center text-gray-400 text-sm">Aucune boutique enregistrée pour cette entreprise.</div>
+        ) : (
+          <div className="divide-y divide-gray-100">
+            {locations.map(loc => {
+              const eff = resolveLocationLicense(tenant, loc);
+              return (
+                <div key={loc.id} className="px-5 py-3 flex flex-wrap items-center justify-between gap-3 hover:bg-gray-50 transition">
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-gray-900">{loc.name}</p>
+                    <p className="text-xs text-gray-500">
+                      {eff.source === 'company' ? (
+                        <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
+                          <Sparkles className="h-3 w-3" /> Couverte par la licence entreprise
+                          {loc.license_expires_at && ` (boutique : ${new Date(loc.license_expires_at).toLocaleDateString('fr-FR')})`}
+                        </span>
+                      ) : loc.license_expires_at ? (
+                        <>Expire le <strong>{new Date(loc.license_expires_at).toLocaleDateString('fr-FR')}</strong></>
+                      ) : (
+                        'Aucune licence boutique'
+                      )}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                      eff.source === 'company'
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : eff.source === 'boutique'
+                          ? eff.health === 'expiring' ? 'bg-amber-100 text-amber-800' : 'bg-blue-100 text-blue-800'
+                          : 'bg-red-100 text-red-700'
+                    }`}>
+                      {eff.source === 'company'
+                        ? 'Prime entreprise'
+                        : eff.source === 'boutique'
+                          ? `Active · ${eff.daysLeft}j`
+                          : eff.health === 'expired' ? 'Expirée' : 'Non activée'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onAddBoutiqueSub(loc.id)}
+                      className="rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-100 transition"
+                    >
+                      Renouveler
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
@@ -1132,35 +1440,65 @@ function TenantDetail({ tenant, allUsers, subscriptions, onEdit, onAddSub, onDel
             <div className="p-6 text-center text-gray-400 text-sm">Aucun abonnement enregistre.</div>
           ) : (
             <div className="divide-y divide-gray-50">
-              {subscriptions.map(s => (
+              {subscriptions.map(s => {
+                const locName = s.location_id ? locations.find(l => l.id === s.location_id)?.name : null;
+                return (
                 <div key={s.id} className="px-5 py-3 hover:bg-gray-50 transition group">
                   <div className="flex items-center justify-between mb-1">
-                    <span className="text-sm font-semibold text-gray-800">
-                      {Number(s.amount).toLocaleString('fr-FR')} FCFA
-                    </span>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-sm font-semibold text-gray-800">
+                        {Number(s.amount).toLocaleString('fr-FR')} FCFA
+                      </span>
+                      <span className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${
+                        s.scope === 'location' ? 'bg-blue-50 text-blue-700' : 'bg-emerald-50 text-emerald-700'
+                      }`}>
+                        {s.scope === 'location' ? `Boutique${locName ? ` · ${locName}` : ''}` : 'Entreprise'}
+                      </span>
+                    </div>
                     <div className="flex items-center gap-2">
                       <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-medium ${
                         s.status === 'active' ? 'bg-emerald-100 text-emerald-700' :
                         s.status === 'expired' ? 'bg-red-100 text-red-700' :
                         'bg-gray-100 text-gray-600'
                       }`}>{s.status}</span>
-                      <button
-                        onClick={() => { if (confirm('Supprimer cet abonnement ?')) onDeleteSub(s.id); }}
-                        title="Supprimer cet abonnement"
-                        className="opacity-0 group-hover:opacity-100 transition rounded p-1 text-red-400 hover:bg-red-50 hover:text-red-600"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                      {confirmDeleteSubId === s.id ? (
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={async () => { await onDeleteSub(s.id); setConfirmDeleteSubId(null); }}
+                            className="rounded bg-red-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-red-500"
+                          >
+                            Supprimer
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteSubId(null)}
+                            className="rounded border border-gray-200 px-1.5 py-0.5 text-[11px] text-gray-500"
+                          >
+                            ×
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteSubId(s.id)}
+                          title="Supprimer cet abonnement"
+                          className="rounded p-1 text-red-400 hover:bg-red-50 hover:text-red-600 transition"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
-                  <div className="flex items-center gap-3 text-xs text-gray-500">
+                  <div className="flex items-center gap-3 text-xs text-gray-500 flex-wrap">
                     <span>{new Date(s.starts_at).toLocaleDateString('fr-FR')} - {new Date(s.ends_at).toLocaleDateString('fr-FR')}</span>
                     <span className="text-gray-300">|</span>
-                    <span>{s.payment_method.replace(/_/g, ' ')}</span>
+                    <span>{getProviderLabel(s.payment_method)}</span>
                     {s.payment_reference && <span className="font-mono text-gray-400">#{s.payment_reference}</span>}
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -1235,3 +1573,243 @@ function TenantDetail({ tenant, allUsers, subscriptions, onEdit, onAddSub, onDel
     </div>
   );
 }
+
+/* ─── GLOBAL MONNAIE LICENSE PAYMENTS VALIDATION TAB ─── */
+
+function LicensePaymentsTab({
+  payments,
+  tenants,
+  locations,
+  onValidate,
+  onReject,
+  onRefresh,
+}: {
+  payments: LicensePayment[];
+  tenants: Tenant[];
+  locations: SalesLocation[];
+  onValidate: (paymentId: string) => Promise<unknown>;
+  onReject: (paymentId: string, reason?: string) => Promise<void>;
+  onRefresh: () => Promise<void>;
+}) {
+  const [filter, setFilter] = useState<'all' | 'pending' | 'paid' | 'failed'>('all');
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [rejectingId, setRejectingId] = useState<string | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+  const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const tenantMap = useMemo(() => new Map(tenants.map(t => [t.id, t.name])), [tenants]);
+  const locationMap = useMemo(() => new Map(locations.map(l => [l.id, l.name])), [locations]);
+
+  const filtered = useMemo(() => {
+    if (filter === 'all') return payments;
+    if (filter === 'failed') return payments.filter(p => p.status === 'failed' || p.status === 'cancelled');
+    return payments.filter(p => p.status === filter);
+  }, [payments, filter]);
+
+  const pendingCount = payments.filter(p => p.status === 'pending').length;
+  const paidCount = payments.filter(p => p.status === 'paid').length;
+  const paidTotal = payments.filter(p => p.status === 'paid').reduce((sum, p) => sum + Number(p.amount || 0), 0);
+
+  async function handleValidate(p: LicensePayment) {
+    setBusyId(p.id);
+    setNotice(null);
+    try {
+      await onValidate(p.id);
+      setNotice({
+        ok: true,
+        text: `Règlement validé (${formatLicenseCurrency(p.amount)}) — la licence ${p.scope === 'location' ? 'boutique' : 'entreprise'} a été créée et activée automatiquement.`,
+      });
+    } catch (err) {
+      setNotice({ ok: false, text: err instanceof Error ? err.message : 'Erreur lors de la validation.' });
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleReject(p: LicensePayment) {
+    setBusyId(p.id);
+    setNotice(null);
+    try {
+      await onReject(p.id, rejectReason);
+      setRejectingId(null);
+      setRejectReason('');
+      setNotice({ ok: true, text: 'Règlement marqué comme refusé.' });
+    } catch (err) {
+      setNotice({ ok: false, text: err instanceof Error ? err.message : 'Erreur lors du refus.' });
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  return (
+    <div className="space-y-5">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <StatCard icon={Clock} label="En attente de validation" value={pendingCount} bg="bg-amber-100" iconColor="text-amber-600" />
+        <StatCard icon={CheckCircle2} label="Règlements validés" value={paidCount} bg="bg-emerald-100" iconColor="text-emerald-600" />
+        <StatCard icon={Smartphone} label="Total encaissé (Global Monnaie)" value={formatLicenseCurrency(paidTotal)} bg="bg-blue-100" iconColor="text-blue-600" />
+      </div>
+
+      {notice && (
+        <div className={`flex items-center justify-between gap-2 rounded-xl border px-4 py-3 text-sm font-medium ${
+          notice.ok
+            ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+            : 'border-red-200 bg-red-50 text-red-700'
+        }`}>
+          <span>{notice.text}</span>
+          <button type="button" onClick={() => setNotice(null)}><X className="h-4 w-4" /></button>
+        </div>
+      )}
+
+      <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
+        <div className="px-5 py-4 border-b border-gray-100 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-bold text-gray-900 flex items-center gap-2">
+              <Smartphone className="h-5 w-5 text-blue-600" /> Règlements Global Monnaie (Mobile Money)
+            </h2>
+            <p className="text-xs text-gray-500 mt-0.5">
+              Dès qu’un règlement est validé, la licence boutique ou entreprise est créée et activée automatiquement.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 flex-wrap">
+            {(['all', 'pending', 'paid', 'failed'] as const).map(f => (
+              <button
+                key={f}
+                type="button"
+                onClick={() => setFilter(f)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                  filter === f ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+                }`}
+              >
+                {f === 'all' ? 'Tous' : f === 'pending' ? `En attente (${pendingCount})` : f === 'paid' ? 'Validés' : 'Refusés'}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => void onRefresh()}
+              className="rounded-lg border border-gray-200 px-3 py-1.5 text-xs font-semibold text-gray-600 hover:bg-gray-50 transition"
+            >
+              Actualiser
+            </button>
+          </div>
+        </div>
+
+        {filtered.length === 0 ? (
+          <div className="p-10 text-center text-sm text-gray-400">Aucun règlement Global Monnaie dans cette catégorie.</div>
+        ) : (
+          <div className="divide-y divide-gray-100">
+            {filtered.map(p => {
+              const tName = tenantMap.get(p.tenant_id) ?? 'Entreprise';
+              const lName = p.location_id ? locationMap.get(p.location_id) : null;
+              const isBusy = busyId === p.id;
+              return (
+                <div key={p.id} className="px-5 py-4 flex flex-col md:flex-row md:items-center justify-between gap-4 hover:bg-gray-50/70 transition">
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-bold text-gray-900">{tName}</span>
+                      <span className={`rounded-md px-2 py-0.5 text-[11px] font-bold ${
+                        p.scope === 'location' ? 'bg-blue-50 text-blue-700' : 'bg-emerald-50 text-emerald-700'
+                      }`}>
+                        {p.scope === 'location' ? `Boutique · ${lName ?? 'Point de vente'}` : 'Licence entreprise'}
+                      </span>
+                      <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                        p.status === 'paid'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : p.status === 'pending'
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-red-100 text-red-700'
+                      }`}>
+                        {p.status === 'paid'
+                          ? (p.license_created ? 'Validé · Licence créée' : 'Validé')
+                          : p.status === 'pending'
+                            ? 'En attente'
+                            : 'Refusé'}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-600">
+                      <span className="font-bold text-emerald-700 tabular-nums">{formatLicenseCurrency(p.amount)}</span>
+                      <span>·</span>
+                      <span>{p.duration_days} jours</span>
+                      <span>·</span>
+                      <span>{getProviderLabel(p.payment_method ?? p.provider)}</span>
+                      {p.payer_phone && (
+                        <>
+                          <span>·</span>
+                          <span>Tél : <strong className="font-mono">{p.payer_phone}</strong></span>
+                        </>
+                      )}
+                      {p.geniuspay_reference && (
+                        <>
+                          <span>·</span>
+                          <span className="font-mono text-gray-500">Réf : {p.geniuspay_reference}</span>
+                        </>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-gray-400">
+                      Soumis le {new Date(p.created_at).toLocaleString('fr-FR')}
+                      {p.paid_at && ` · Validé le ${new Date(p.paid_at).toLocaleString('fr-FR')}`}
+                    </p>
+                    {p.rejection_reason && (
+                      <p className="text-xs text-red-600">Motif du refus : {p.rejection_reason}</p>
+                    )}
+                  </div>
+
+                  {p.status === 'pending' && (
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {rejectingId === p.id ? (
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={rejectReason}
+                            onChange={e => setRejectReason(e.target.value)}
+                            placeholder="Motif (optionnel)"
+                            className="rounded-lg border border-gray-300 px-2.5 py-1.5 text-xs focus:border-red-500 outline-none"
+                          />
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleReject(p)}
+                            className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-500 disabled:opacity-50"
+                          >
+                            Confirmer refus
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => { setRejectingId(null); setRejectReason(''); }}
+                            className="rounded-lg border border-gray-200 px-2 py-1.5 text-xs text-gray-600"
+                          >
+                            ×
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleValidate(p)}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs hover:bg-emerald-500 disabled:opacity-50 transition"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            {isBusy ? 'Activation…' : 'Valider le règlement'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => { setRejectingId(p.id); setRejectReason(''); }}
+                            className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50 transition"
+                          >
+                            Refuser
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+

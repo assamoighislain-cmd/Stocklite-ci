@@ -269,6 +269,9 @@ function SidebarContent({ route, onNavigate, onClose, lowStockCount, profile, on
         {isAdmin && (
           <NavBtn route={route} target={{ page: 'admin-users' }} icon={UserCog} label="Utilisateurs" go={go} />
         )}
+        {(isAdmin || isGerant) && !isSuperAdmin && (
+          <NavBtn route={route} target={{ page: 'licenses' }} icon={ShieldCheck} label="Licences" go={go} />
+        )}
         {isSuperAdmin && (
           <NavBtn route={route} target={{ page: 'tenants' }} icon={Building2} label="Entreprises" go={go} />
         )}
