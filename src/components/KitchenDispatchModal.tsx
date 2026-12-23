@@ -33,7 +33,6 @@ import {
   probeLocalBridge,
   resolveTargetOsPrinter,
   saveDirectPrintConfig,
-  wakeAndProbeLocalBridge,
   type DirectPrintConfig,
   type LocalBridgeProbeResult,
 } from '../lib/directPrint';
@@ -157,36 +156,6 @@ export function KitchenDispatchModal({
         printers: [] as string[],
         defPrinter: null as string | null,
       };
-    } finally {
-      setProbingQz(false);
-    }
-  }, []);
-
-  const handleWakeBridge = useCallback(async () => {
-    setProbingQz(true);
-    setTestNotice(null);
-    try {
-      const cfgUrl = getDirectPrintConfig().bridgeUrl;
-      const bridge = await wakeAndProbeLocalBridge(cfgUrl, {
-        maxWaitMs: 8000,
-        intervalMs: 800,
-      });
-      if (bridge.ok) {
-        setBridgeConnected(true);
-        setBridgePrintUrl(bridge.printUrl);
-        setQzConnected(false);
-        setOsPrinters(bridge.printers);
-        setOsDefaultPrinter(bridge.defaultPrinter);
-        setTestNotice({
-          ok: true,
-          text: `Pont démarré (${bridge.printers.length} imprimante${bridge.printers.length > 1 ? 's' : ''} détectée${bridge.printers.length > 1 ? 's' : ''}).`,
-        });
-      } else {
-        setTestNotice({
-          ok: false,
-          text: 'Le pont ne répond pas encore. S’il n’est pas encore installé (ou si vous utilisez l’ancienne version), téléchargez et exécutez StockLite-Pont-Impression.bat une seule fois.',
-        });
-      }
     } finally {
       setProbingQz(false);
     }
@@ -523,42 +492,40 @@ export function KitchenDispatchModal({
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {!bridgeConnected && (
-                      <button
-                        type="button"
-                        disabled={probingQz}
-                        onClick={() => void handleWakeBridge()}
-                        className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-blue-500 transition disabled:opacity-50"
-                      >
-                        <Zap className="h-3.5 w-3.5" />
-                        {probingQz ? 'Démarrage…' : 'Démarrer le pont'}
-                      </button>
-                    )}
+                    <a
+                      href="https://qz.io/download/"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-blue-500 transition"
+                    >
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                      QZ Tray (signé)
+                    </a>
                     <button
                       type="button"
                       onClick={() => {
                         downloadWindowsPrintBridge();
                         setTestNotice({
                           ok: true,
-                          text: 'Fichier « StockLite-Pont-Impression.bat » téléchargé. Double-cliquez dessus une seule fois sur votre PC Windows, puis cliquez sur Détecter.',
+                          text: 'Script « StockLite-Pont-Impression.ps1 » (v2.0, sans .bat ni .vbs) téléchargé. Faites clic droit → « Exécuter avec PowerShell », puis cliquez sur Détecter.',
                         });
                       }}
                       className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-500 transition"
                     >
                       <Download className="h-3.5 w-3.5" />
-                      Télécharger le pont Windows (.bat)
+                      Script PowerShell (.ps1)
                     </button>
                   </div>
                 </div>
                 <ol className="list-decimal pl-4 space-y-0.5 text-[11px] leading-relaxed text-slate-700">
                   <li>
-                    Téléchargez <strong>StockLite-Pont-Impression.bat</strong> (aucun Java, aucun certificat, aucun droit administrateur requis).
+                    <strong>Recommandé (0 alerte antivirus)</strong> : installez <strong>QZ Tray</strong> (logiciel officiel signé numériquement).
                   </li>
                   <li>
-                    Double-cliquez dessus <strong>une seule fois</strong> : il s’installe en arrière-plan au démarrage de Windows (sans fenêtre noire) et se relance automatiquement à la connexion.
+                    <strong>Sans Java</strong> : téléchargez <strong>StockLite-Pont-Impression.ps1</strong> (texte lisible, aucun <code>.bat</code> ni <code>.vbs</code>, aucune modification du registre).
                   </li>
                   <li>
-                    Cliquez sur <strong>Détecter</strong> : vos imprimantes s’affichent immédiatement et l’impression directe 80 mm fonctionne sans aucune alerte.
+                    Faites clic droit sur le <code>.ps1</code> → <strong>Exécuter avec PowerShell</strong>, puis cliquez sur <strong>Détecter</strong>.
                   </li>
                 </ol>
               </div>
@@ -755,27 +722,18 @@ export function KitchenDispatchModal({
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
-                  disabled={probingQz}
-                  onClick={() => void handleWakeBridge()}
-                  className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-500 transition disabled:opacity-50"
-                >
-                  <Zap className="h-3 w-3" />
-                  Démarrer
-                </button>
-                <button
-                  type="button"
                   onClick={() => {
                     downloadWindowsPrintBridge();
                     setShowConfig(true);
                     setTestNotice({
                       ok: true,
-                      text: 'Fichier « StockLite-Pont-Impression.bat » téléchargé. Double-cliquez dessus une seule fois puis cliquez sur Détecter.',
+                      text: 'Script « StockLite-Pont-Impression.ps1 » (v2.0, sans .bat ni .vbs) téléchargé. Faites clic droit → « Exécuter avec PowerShell » puis cliquez sur Détecter.',
                     });
                   }}
                   className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500 transition"
                 >
                   <Download className="h-3 w-3" />
-                  Télécharger le pont
+                  Script (.ps1)
                 </button>
                 <button
                   type="button"

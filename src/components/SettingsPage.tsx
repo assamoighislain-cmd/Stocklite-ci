@@ -12,7 +12,6 @@ import {
   printTestTicket80mm,
   probeLocalBridge,
   saveDirectPrintConfig,
-  wakeAndProbeLocalBridge,
   type DirectPrintConfig,
   type LocalBridgeProbeResult,
 } from '../lib/directPrint';
@@ -399,34 +398,6 @@ function LocalPrintBridgeSection() {
     }
   }
 
-  async function handleWakeBridge() {
-    setChecking(true);
-    setNotice(null);
-    try {
-      const res = await wakeAndProbeLocalBridge(config.bridgeUrl, {
-        maxWaitMs: 8000,
-        intervalMs: 800,
-      });
-      setConnected(res.ok);
-      setBridgeVersion(res.version);
-      setPrinters(res.printers);
-      setDefaultOsPrinter(res.defaultPrinter);
-      if (res.ok) {
-        setNotice({
-          ok: true,
-          text: `Pont démarré automatiquement (${res.printers.length} imprimante${res.printers.length > 1 ? 's' : ''} détectée${res.printers.length > 1 ? 's' : ''}).`,
-        });
-      } else {
-        setNotice({
-          ok: false,
-          text: 'Le pont ne répond pas encore. S’il n’est pas encore installé (ou s’il s’agit de l’ancienne version), téléchargez et exécutez StockLite-Pont-Impression.bat une seule fois.',
-        });
-      }
-    } finally {
-      setChecking(false);
-    }
-  }
-
   return (
     <div className="rounded-xl border border-emerald-200 bg-white p-5 space-y-4 shadow-xs">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -437,7 +408,7 @@ function LocalPrintBridgeSection() {
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-sm font-bold text-gray-900">
-                Pont d’impression local Windows (80 mm)
+                Impression directe locale Windows (80 mm)
               </h2>
               {connected ? (
                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
@@ -451,10 +422,32 @@ function LocalPrintBridgeSection() {
               )}
             </div>
             <p className="mt-0.5 text-xs text-gray-500">
-              Impression directe automatique vers vos imprimantes Windows (Bar, Cuisine, Caisse) sans QZ Tray et sans certificat.
+              Impression silencieuse vers vos imprimantes Windows (Bar, Cuisine, Caisse) sans alerte antivirus.
             </p>
           </div>
         </div>
+      </div>
+
+      {/* Recommended signed option: QZ Tray */}
+      <div className="rounded-lg border border-blue-200 bg-blue-50/60 p-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="text-xs text-blue-950 space-y-0.5 max-w-xl">
+          <p className="font-bold flex items-center gap-1.5">
+            <ShieldCheck className="h-4 w-4 text-blue-600 shrink-0" />
+            Option recommandée (0 alerte antivirus) : QZ Tray (signé numériquement)
+          </p>
+          <p className="text-blue-800">
+            Application officielle gratuite et signée, reconnue par Windows Defender et tous les antivirus. Démarre automatiquement avec Windows et prend en charge l’impression ESC/POS directe.
+          </p>
+        </div>
+        <a
+          href="https://qz.io/download/"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-500 transition shrink-0"
+        >
+          <Download className="h-4 w-4" />
+          Télécharger QZ Tray
+        </a>
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
@@ -464,25 +457,14 @@ function LocalPrintBridgeSection() {
             downloadWindowsPrintBridge();
             setNotice({
               ok: true,
-              text: 'Fichier « StockLite-Pont-Impression.bat » téléchargé. Double-cliquez dessus une seule fois : il s’installe en démarrage automatique Windows et s’ouvrira automatiquement à vos connexions.',
+              text: 'Script « StockLite-Pont-Impression.ps1 » (v2.0, sans .bat ni .vbs) téléchargé. Faites clic droit → « Exécuter avec PowerShell » puis cliquez sur Détecter.',
             });
           }}
           className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-500 active:scale-95 transition"
         >
           <Download className="h-4 w-4" />
-          Télécharger le pont Windows (.bat)
+          Télécharger le script PowerShell (.ps1)
         </button>
-        {!connected && (
-          <button
-            type="button"
-            disabled={checking}
-            onClick={() => void handleWakeBridge()}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-500 transition disabled:opacity-50"
-          >
-            <Zap className="h-3.5 w-3.5" />
-            {checking ? 'Démarrage…' : 'Démarrer le pont'}
-          </button>
-        )}
         <button
           type="button"
           disabled={checking}
@@ -496,25 +478,25 @@ function LocalPrintBridgeSection() {
 
       {connected && bridgeVersion !== LOCAL_BRIDGE_VERSION && (
         <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-          Une mise à jour du pont local (<strong>v{LOCAL_BRIDGE_VERSION}</strong>) est disponible pour corriger le démarrage automatique en arrière-plan sous Windows. Cliquez une seule fois sur <strong>Télécharger le pont Windows (.bat)</strong> puis double-cliquez dessus.
+          Vous utilisez l’ancien pont (<strong>v{bridgeVersion ?? '1.x'}</strong>), qui déclenchait des faux positifs antivirus. Passez à <strong>QZ Tray</strong> ou téléchargez le nouveau script lisible <strong>.ps1 (v{LOCAL_BRIDGE_VERSION})</strong>.
         </div>
       )}
 
       {connected && bridgeVersion === LOCAL_BRIDGE_VERSION && (
         <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
-          Pont <strong>v{LOCAL_BRIDGE_VERSION}</strong> actif et configuré en démarrage automatique Windows — vous n’avez plus besoin de le télécharger à l’ouverture du logiciel.
+          Pont local <strong>v{LOCAL_BRIDGE_VERSION}</strong> (script PowerShell transparent) actif sur <code>127.0.0.1:9100</code>.
         </div>
       )}
 
       <ol className="list-decimal pl-4 space-y-1 text-xs text-gray-600 bg-emerald-50/50 border border-emerald-100 rounded-lg p-3">
         <li>
-          Cliquez sur <strong>Télécharger le pont Windows (.bat)</strong> pour récupérer <strong>StockLite-Pont-Impression.bat</strong> (une seule fois par PC).
+          Le nouveau script <strong>StockLite-Pont-Impression.ps1</strong> est 100 % texte lisible : aucun <code>.bat</code>, aucun <code>.vbs</code>, aucune compilation cachée, aucune modification du registre Windows.
         </li>
         <li>
-          Double-cliquez dessus : il s’installe au démarrage de Windows (registre + dossier Démarrage, sans fenêtre noire) et se réveille automatiquement dès l’ouverture de StockLite.
+          Pour le lancer : faites <strong>clic droit</strong> sur le fichier téléchargé puis <strong>Exécuter avec PowerShell</strong>, et réduisez la fenêtre.
         </li>
         <li>
-          Si vous changez de navigateur sur le même PC, cliquez simplement sur <strong>Démarrer le pont</strong> sans le retélécharger.
+          <em>Démarrage automatique (facultatif)</em> : appuyez sur <strong>Win + R</strong>, tapez <code>shell:startup</code> et placez-y un raccourci vers le script. (Si vous aviez l’ancien <code>.bat</code>, supprimez le dossier <code>%LOCALAPPDATA%\StockLitePrintBridge</code>.)
         </li>
       </ol>
 

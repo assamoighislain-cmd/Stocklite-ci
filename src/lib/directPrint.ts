@@ -61,21 +61,11 @@ export function markLocalBridgeInstalled(): void {
 }
 
 /**
- * Triggers the per-user Windows custom URL protocol `stocklite-print://start`
- * registered by `StockLite-Pont-Impression.bat` to wake up the background bridge.
+ * Deprecated custom URL protocol helper kept only for backward compatibility.
+ * v2.0 uses a clean `.ps1` script without modifying the Windows registry.
  */
 export function launchLocalPrintBridgeProtocol(): void {
-  if (typeof document === 'undefined') return;
-  try {
-    const a = document.createElement('a');
-    a.href = 'stocklite-print://start';
-    a.style.display = 'none';
-    document.body.appendChild(a);
-    a.click();
-    window.setTimeout(() => a.remove(), 300);
-  } catch {
-    // ignore protocol errors
-  }
+  // No-op: v2.0 avoids registering custom URL protocols in HKCU to prevent antivirus alerts.
 }
 
 const DEFAULT_CONFIG: DirectPrintConfig = {
@@ -343,25 +333,16 @@ export async function wakeAndProbeLocalBridge(
 }
 
 /**
- * Called automatically when the user opens/connects to StockLite:
- * 1. Checks if the local Windows print bridge is already active (started via Windows Startup / HKCU Run).
- * 2. If not active yet, and the bridge was previously installed on this PC,
- *    automatically invokes `stocklite-print://start` and polls until it responds.
+ * Silently probes whether a local print bridge is already listening on
+ * `http://127.0.0.1:9100` (or the configured URL) without triggering any
+ * registry protocol handlers or browser popups.
  */
 export async function ensureLocalBridgeRunning(): Promise<LocalBridgeProbeResult> {
   if (inFlightEnsurePromise) return inFlightEnsurePromise;
 
   inFlightEnsurePromise = (async () => {
     const cfg = getDirectPrintConfig();
-    const initial = await probeLocalBridge(cfg.bridgeUrl, 1200);
-    if (initial.ok) return initial;
-
-    if (!wasLocalBridgeInstalled() || autoWakeAttemptedInTab) {
-      return initial;
-    }
-
-    autoWakeAttemptedInTab = true;
-    return wakeAndProbeLocalBridge(cfg.bridgeUrl, { maxWaitMs: 8000, intervalMs: 800 });
+    return probeLocalBridge(cfg.bridgeUrl, 1200);
   })().finally(() => {
     inFlightEnsurePromise = null;
   });
