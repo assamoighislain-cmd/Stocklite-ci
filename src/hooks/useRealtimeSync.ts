@@ -21,6 +21,8 @@ export interface RealtimeRefetchHandlers {
   refetchDotations: () => void;
   refetchDeconditionings: () => void;
   refetchClosings: () => void;
+  refetchTenantInfo?: () => void;
+  refetchProfile?: () => void;
 }
 
 type SyncDomain =
@@ -41,15 +43,20 @@ type SyncDomain =
   | 'approvisionnement'
   | 'dotations'
   | 'deconditionings'
-  | 'closings';
+  | 'closings'
+  | 'license'
+  | 'profile';
 
 const TABLE_TO_DOMAINS: Record<string, SyncDomain[]> = {
   products: ['products'],
+  product_variants: ['products'],
   location_stock: ['products'],
+  location_stock_variants: ['products'],
   product_families: ['families', 'products'],
   price_types: ['priceTypes', 'products'],
   product_price_types: ['products'],
   location_product_price_types: ['products'],
+  custom_units: ['products'],
   customers: ['customers'],
   customer_contacts: ['customers'],
   invoices: ['invoices'],
@@ -64,22 +71,34 @@ const TABLE_TO_DOMAINS: Record<string, SyncDomain[]> = {
   caisse_closings: ['closings'],
   held_carts: ['heldCarts'],
   commerciaux: ['commerciaux'],
-  sales_locations: ['locations'],
+  sales_locations: ['locations', 'license'],
   company_settings: ['settings'],
+  sales_contracts: ['settings'],
   stock_movements: ['movements', 'products'],
   stock_transfers: ['transfers', 'products'],
   stock_transfer_items: ['transfers'],
   suppliers: ['approvisionnement', 'products'],
+  supplier_payments: ['approvisionnement'],
   delivery_notes: ['approvisionnement'],
   delivery_note_items: ['approvisionnement'],
   dotations: ['dotations', 'products'],
   deconditionings: ['deconditionings', 'products'],
+  tenants: ['license'],
+  subscriptions: ['license'],
+  license_payments: ['license'],
+  license_plans: ['license'],
+  user_profiles: ['profile'],
 };
+
+const FALLBACK_POLL_INTERVAL_MS = 30_000;
+const VISIBILITY_REFRESH_THRESHOLD_MS = 10_000;
 
 /**
  * Synchronisation temps réel multi-appareils (Supabase Realtime) et multi-onglets (BroadcastChannel).
- * Utilise un nom de canal unique par montage pour éviter toute collision React 19 StrictMode.
- * Regroupe (debounce 350ms) les rafraîchissements par domaine pour absorber les imports en masse.
+ * Fonctionne intégralement en arrière-plan sans jamais recharger la page :
+ * - Reconnextion automatique sur CHANNEL_ERROR, TIMED_OUT et CLOSED
+ * - Filet de sécurité silencieux toutes les 30s si le canal WebSocket est indisponible
+ * - Couverture complète des tables métiers, licences et profil utilisateur
  */
 export function useRealtimeSync(
   enabled: boolean,
@@ -94,7 +113,7 @@ export function useRealtimeSync(
 
     const timers = new Map<SyncDomain, ReturnType<typeof setTimeout>>();
 
-    const scheduleDomains = (domains: SyncDomain[], delayMs = 350) => {
+    const scheduleDomains = (domains: SyncDomain[], delayMs = 300) => {
       for (const domain of domains) {
         const prev = timers.get(domain);
         if (prev) clearTimeout(prev);
@@ -122,6 +141,13 @@ export function useRealtimeSync(
               case 'dotations': h.refetchDotations(); break;
               case 'deconditionings': h.refetchDeconditionings(); break;
               case 'closings': h.refetchClosings(); break;
+              case 'license':
+                h.refetchTenantInfo?.();
+                window.dispatchEvent(new CustomEvent('stocklite:license-updated'));
+                break;
+              case 'profile':
+                h.refetchProfile?.();
+                break;
             }
           }, delayMs),
         );
@@ -147,6 +173,8 @@ export function useRealtimeSync(
         'approvisionnement',
         'dotations',
         'deconditionings',
+        'closings',
+        'license',
       ], 200);
     };
 
@@ -173,23 +201,57 @@ export function useRealtimeSync(
     };
     window.addEventListener(SYNC_COMPLETE_EVENT, onSyncComplete);
 
-    // 3. Refresh stale views when user returns to tab after > 20s
+    // 3. Refresh silently when returning online or focusing tab
     let lastHiddenAt = 0;
+    let lastFocusRefreshAt = 0;
+
+    const triggerFocusRefresh = () => {
+      if (!isOnline || document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastFocusRefreshAt < VISIBILITY_REFRESH_THRESHOLD_MS) return;
+      lastFocusRefreshAt = now;
+      refreshAllCore();
+    };
+
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
         lastHiddenAt = Date.now();
       } else if (document.visibilityState === 'visible' && isOnline) {
-        if (lastHiddenAt > 0 && Date.now() - lastHiddenAt > 20_000) {
-          refreshAllCore();
+        if (lastHiddenAt > 0 && Date.now() - lastHiddenAt > VISIBILITY_REFRESH_THRESHOLD_MS) {
+          triggerFocusRefresh();
         }
       }
     };
-    document.addEventListener('visibilitychange', onVisibilityChange);
 
-    // 4. Supabase Realtime WebSocket subscription when online
+    const onWindowOnline = () => {
+      refreshAllCore();
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('focus', triggerFocusRefresh);
+    window.addEventListener('online', onWindowOnline);
+
+    // 4. Supabase Realtime WebSocket subscription with resilient auto-reconnect
     let activeChannel: ReturnType<typeof supabase.channel> | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let reconnectAttempt = 0;
+    let isSubscribed = false;
     let unmounted = false;
+
+    const scheduleReconnect = () => {
+      if (unmounted || !isOnline) return;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      const delay = Math.min(30_000, 2_000 * Math.pow(1.5, Math.min(reconnectAttempt, 6)));
+      reconnectAttempt += 1;
+      reconnectTimer = setTimeout(() => {
+        if (unmounted || !isOnline) return;
+        if (activeChannel) {
+          void supabase.removeChannel(activeChannel);
+          activeChannel = null;
+        }
+        subscribeRealtime();
+      }, delay);
+    };
 
     const subscribeRealtime = () => {
       if (unmounted || !isOnline) return;
@@ -203,22 +265,18 @@ export function useRealtimeSync(
             const table = payload.table;
             const domains = TABLE_TO_DOMAINS[table];
             if (domains && domains.length > 0) {
-              scheduleDomains(domains, 350);
+              scheduleDomains(domains, 250);
             }
           },
         )
         .subscribe((status) => {
           if (unmounted) return;
-          if ((status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') && isOnline) {
-            if (reconnectTimer) clearTimeout(reconnectTimer);
-            reconnectTimer = setTimeout(() => {
-              if (unmounted || !isOnline) return;
-              if (activeChannel) {
-                void supabase.removeChannel(activeChannel);
-                activeChannel = null;
-              }
-              subscribeRealtime();
-            }, 4000);
+          if (status === 'SUBSCRIBED') {
+            isSubscribed = true;
+            reconnectAttempt = 0;
+          } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+            isSubscribed = false;
+            scheduleReconnect();
           }
         });
 
@@ -229,8 +287,15 @@ export function useRealtimeSync(
       subscribeRealtime();
     }
 
+    // 5. Silent background fallback poll when WebSocket is not subscribed
+    const fallbackPollId = window.setInterval(() => {
+      if (!isOnline || document.visibilityState !== 'visible' || isSubscribed) return;
+      refreshAllCore();
+    }, FALLBACK_POLL_INTERVAL_MS);
+
     return () => {
       unmounted = true;
+      window.clearInterval(fallbackPollId);
       for (const t of timers.values()) clearTimeout(t);
       timers.clear();
       if (reconnectTimer) clearTimeout(reconnectTimer);
@@ -239,6 +304,8 @@ export function useRealtimeSync(
         activeChannel = null;
       }
       window.removeEventListener(SYNC_COMPLETE_EVENT, onSyncComplete);
+      window.removeEventListener('focus', triggerFocusRefresh);
+      window.removeEventListener('online', onWindowOnline);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       bc?.close();
     };

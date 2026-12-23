@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { supabase, ensureValidSession } from '../lib/supabase';
 import type { LicensePayment, LicensePlan, Subscription } from '../types';
 import { BOUTIQUE_LICENSE_TIERS, type BoutiquePlanKey, type GlobalMonnaieProvider } from '../lib/license';
@@ -27,15 +27,17 @@ export function useLicenseRenewal(tenantId: string | null | undefined) {
   const [plans, setPlans] = useState<LicensePlan[]>([]);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const hasLoadedRef = useRef(false);
 
   const fetchAll = useCallback(async () => {
     if (!tenantId) {
       setPayments([]);
       setSubscriptions([]);
+      hasLoadedRef.current = true;
       setLoading(false);
       return;
     }
-    setLoading(true);
+    if (!hasLoadedRef.current) setLoading(true);
     try {
       const [payRes, subRes, planRes] = await Promise.all([
         supabase
@@ -60,6 +62,7 @@ export function useLicenseRenewal(tenantId: string | null | undefined) {
       setSubscriptions((subRes.data ?? []) as Subscription[]);
       setPlans((planRes.data ?? []) as LicensePlan[]);
     } finally {
+      hasLoadedRef.current = true;
       setLoading(false);
     }
   }, [tenantId]);
@@ -68,31 +71,68 @@ export function useLicenseRenewal(tenantId: string | null | undefined) {
     void fetchAll();
   }, [fetchAll]);
 
-  // Live updates when a payment is validated (webhook or super_admin)
+  // Live updates when a payment is validated (webhook or super_admin) without reloading the page
   useEffect(() => {
     if (!tenantId) return;
-    const channel = supabase
-      .channel(`license-sync-${tenantId}-${crypto.randomUUID()}`)
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'license_payments', filter: `tenant_id=eq.${tenantId}` },
-        () => {
-          void fetchAll();
-          window.dispatchEvent(new CustomEvent('stocklite:license-updated'));
-        },
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'subscriptions', filter: `tenant_id=eq.${tenantId}` },
-        () => {
-          void fetchAll();
-          window.dispatchEvent(new CustomEvent('stocklite:license-updated'));
-        },
-      )
-      .subscribe();
+    let activeChannel: ReturnType<typeof supabase.channel> | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let unmounted = false;
+
+    const notifyLicenseUpdate = () => {
+      void fetchAll();
+      window.dispatchEvent(new CustomEvent('stocklite:license-updated'));
+    };
+
+    const subscribe = () => {
+      if (unmounted) return;
+      const ch = supabase
+        .channel(`license-sync-${tenantId}-${crypto.randomUUID()}`)
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'license_payments', filter: `tenant_id=eq.${tenantId}` },
+          notifyLicenseUpdate,
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'subscriptions', filter: `tenant_id=eq.${tenantId}` },
+          notifyLicenseUpdate,
+        )
+        .on(
+          'postgres_changes',
+          { event: 'UPDATE', schema: 'public', table: 'tenants', filter: `id=eq.${tenantId}` },
+          notifyLicenseUpdate,
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'sales_locations', filter: `tenant_id=eq.${tenantId}` },
+          notifyLicenseUpdate,
+        )
+        .subscribe((status) => {
+          if (unmounted) return;
+          if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+            if (reconnectTimer) clearTimeout(reconnectTimer);
+            reconnectTimer = setTimeout(() => {
+              if (unmounted) return;
+              if (activeChannel) {
+                void supabase.removeChannel(activeChannel);
+                activeChannel = null;
+              }
+              subscribe();
+            }, 4000);
+          }
+        });
+      activeChannel = ch;
+    };
+
+    subscribe();
 
     return () => {
-      void supabase.removeChannel(channel);
+      unmounted = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (activeChannel) {
+        void supabase.removeChannel(activeChannel);
+        activeChannel = null;
+      }
     };
   }, [tenantId, fetchAll]);
 

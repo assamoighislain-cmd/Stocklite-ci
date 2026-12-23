@@ -284,6 +284,8 @@ function AppShell({
     refetchDotations: fetchDotations,
     refetchDeconditionings: fetchDeconditionings,
     refetchClosings: fetchClosings,
+    refetchTenantInfo: () => { void onRefreshLicense(); },
+    refetchProfile: () => { void onRefreshProfile(); },
   });
 
   const currency = settings?.currency ?? 'FCFA';
@@ -293,6 +295,11 @@ function AppShell({
   useEffect(() => { fetchHeldCarts(); }, [fetchHeldCarts]);
   useEffect(() => { fetchPriceTypes(); }, [fetchPriceTypes]);
   useEffect(() => { fetchTransfers(); }, [fetchTransfers]);
+  useEffect(() => {
+    const onLicenseUpdated = () => { void refetchLocations(); };
+    window.addEventListener('stocklite:license-updated', onLicenseUpdated);
+    return () => window.removeEventListener('stocklite:license-updated', onLicenseUpdated);
+  }, [refetchLocations]);
 
   const invoiceSummary = useMemo(() => {
     const map: Record<string, { total: number; paid: number; balance: number }> = {};
