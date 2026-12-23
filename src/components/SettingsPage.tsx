@@ -5,14 +5,16 @@ import { supabase } from '../lib/supabase';
 import { translateError } from '../lib/translateError';
 import { useSalesContracts } from '../hooks/useSalesContracts';
 import {
+  BRIDGE_STATUS_EVENT,
+  LOCAL_BRIDGE_VERSION,
   downloadWindowsPrintBridge,
   getDirectPrintConfig,
-  launchLocalPrintBridgeProtocol,
   printTestTicket80mm,
   probeLocalBridge,
   saveDirectPrintConfig,
-  wasLocalBridgeInstalled,
+  wakeAndProbeLocalBridge,
   type DirectPrintConfig,
+  type LocalBridgeProbeResult,
 } from '../lib/directPrint';
 
 const CURRENCIES = [
@@ -344,6 +346,7 @@ function LocalPrintBridgeSection() {
   const [config, setConfig] = useState<DirectPrintConfig>(() => getDirectPrintConfig());
   const [checking, setChecking] = useState(false);
   const [connected, setConnected] = useState(false);
+  const [bridgeVersion, setBridgeVersion] = useState<string | null>(null);
   const [printers, setPrinters] = useState<string[]>([]);
   const [defaultOsPrinter, setDefaultOsPrinter] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
@@ -354,6 +357,7 @@ function LocalPrintBridgeSection() {
     try {
       const res = await probeLocalBridge(urlOverride ?? getDirectPrintConfig().bridgeUrl, 2000);
       setConnected(res.ok);
+      setBridgeVersion(res.version);
       setPrinters(res.printers);
       setDefaultOsPrinter(res.defaultPrinter);
     } finally {
@@ -363,6 +367,17 @@ function LocalPrintBridgeSection() {
 
   useEffect(() => {
     void checkBridge();
+    const onStatus = (e: Event) => {
+      const detail = (e as CustomEvent<LocalBridgeProbeResult>).detail;
+      if (detail?.ok) {
+        setConnected(true);
+        setBridgeVersion(detail.version);
+        setPrinters(detail.printers);
+        setDefaultOsPrinter(detail.defaultPrinter);
+      }
+    };
+    window.addEventListener(BRIDGE_STATUS_EVENT, onStatus);
+    return () => window.removeEventListener(BRIDGE_STATUS_EVENT, onStatus);
   }, [checkBridge]);
 
   function updateConfig(updater: (prev: DirectPrintConfig) => DirectPrintConfig) {
@@ -388,10 +403,12 @@ function LocalPrintBridgeSection() {
     setChecking(true);
     setNotice(null);
     try {
-      launchLocalPrintBridgeProtocol();
-      await new Promise(resolve => window.setTimeout(resolve, 1800));
-      const res = await probeLocalBridge(config.bridgeUrl, 2500);
+      const res = await wakeAndProbeLocalBridge(config.bridgeUrl, {
+        maxWaitMs: 8000,
+        intervalMs: 800,
+      });
       setConnected(res.ok);
+      setBridgeVersion(res.version);
       setPrinters(res.printers);
       setDefaultOsPrinter(res.defaultPrinter);
       if (res.ok) {
@@ -402,7 +419,7 @@ function LocalPrintBridgeSection() {
       } else {
         setNotice({
           ok: false,
-          text: 'Le pont n’est pas encore installé sur ce PC. Téléchargez et lancez StockLite-Pont-Impression.bat une première fois.',
+          text: 'Le pont ne répond pas encore. S’il n’est pas encore installé (ou s’il s’agit de l’ancienne version), téléchargez et exécutez StockLite-Pont-Impression.bat une seule fois.',
         });
       }
     } finally {
@@ -455,7 +472,7 @@ function LocalPrintBridgeSection() {
           <Download className="h-4 w-4" />
           Télécharger le pont Windows (.bat)
         </button>
-        {!connected && wasLocalBridgeInstalled() && (
+        {!connected && (
           <button
             type="button"
             disabled={checking}
@@ -463,7 +480,7 @@ function LocalPrintBridgeSection() {
             className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-500 transition disabled:opacity-50"
           >
             <Zap className="h-3.5 w-3.5" />
-            Démarrer le pont
+            {checking ? 'Démarrage…' : 'Démarrer le pont'}
           </button>
         )}
         <button
@@ -477,15 +494,27 @@ function LocalPrintBridgeSection() {
         </button>
       </div>
 
+      {connected && bridgeVersion !== LOCAL_BRIDGE_VERSION && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+          Une mise à jour du pont local (<strong>v{LOCAL_BRIDGE_VERSION}</strong>) est disponible pour corriger le démarrage automatique en arrière-plan sous Windows. Cliquez une seule fois sur <strong>Télécharger le pont Windows (.bat)</strong> puis double-cliquez dessus.
+        </div>
+      )}
+
+      {connected && bridgeVersion === LOCAL_BRIDGE_VERSION && (
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
+          Pont <strong>v{LOCAL_BRIDGE_VERSION}</strong> actif et configuré en démarrage automatique Windows — vous n’avez plus besoin de le télécharger à l’ouverture du logiciel.
+        </div>
+      )}
+
       <ol className="list-decimal pl-4 space-y-1 text-xs text-gray-600 bg-emerald-50/50 border border-emerald-100 rounded-lg p-3">
         <li>
-          Cliquez sur <strong>Télécharger le pont Windows (.bat)</strong> pour récupérer <strong>StockLite-Pont-Impression.bat</strong>.
+          Cliquez sur <strong>Télécharger le pont Windows (.bat)</strong> pour récupérer <strong>StockLite-Pont-Impression.bat</strong> (une seule fois par PC).
         </li>
         <li>
-          Double-cliquez dessus <strong>une seule fois</strong> : il s’installe silencieusement au démarrage de Windows (aucune fenêtre noire à garder ouverte) et s’active automatiquement dès que vous vous connectez à StockLite.
+          Double-cliquez dessus : il s’installe au démarrage de Windows (registre + dossier Démarrage, sans fenêtre noire) et se réveille automatiquement dès l’ouverture de StockLite.
         </li>
         <li>
-          Cliquez sur <strong>Détecter</strong> : vos imprimantes Windows apparaissent automatiquement et tous vos bons / reçus 80 mm s’impriment directement.
+          Si vous changez de navigateur sur le même PC, cliquez simplement sur <strong>Démarrer le pont</strong> sans le retélécharger.
         </li>
       </ol>
 

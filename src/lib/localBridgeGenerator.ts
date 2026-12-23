@@ -12,94 +12,102 @@ export const DEFAULT_LOCAL_BRIDGE_PORT = 9100;
 export const DEFAULT_LOCAL_BRIDGE_ORIGIN = `http://127.0.0.1:${DEFAULT_LOCAL_BRIDGE_PORT}`;
 export const DEFAULT_LOCAL_BRIDGE_PRINT_URL = `${DEFAULT_LOCAL_BRIDGE_ORIGIN}/print`;
 
+export const LOCAL_BRIDGE_VERSION = '1.1';
+
 const BRIDGE_PS1_SOURCE = `param([switch]$InstallAndLaunch)
 
-$ErrorActionPreference = 'Stop'
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-
+$ErrorActionPreference = 'Continue'
 $port = ${DEFAULT_LOCAL_BRIDGE_PORT}
+$dir = Join-Path $env:LOCALAPPDATA 'StockLitePrintBridge'
+$logPath = Join-Path $dir 'bridge.log'
+$dllPath = Join-Path $dir 'StockLiteBridge.dll'
+$vbsPath = Join-Path $dir 'start-bridge.vbs'
+
+if (-not (Test-Path -LiteralPath $dir)) {
+    try { New-Item -ItemType Directory -Path $dir -Force | Out-Null } catch {}
+}
+
+function Write-BridgeLog([string]$msg) {
+    $line = '[' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + '] ' + $msg
+    try {
+        Add-Content -LiteralPath $logPath -Value $line -Encoding UTF8 -ErrorAction SilentlyContinue
+    } catch {}
+    if ($InstallAndLaunch) {
+        try { Write-Host $msg } catch {}
+    }
+}
 
 if ($InstallAndLaunch) {
-    $dir = Join-Path $env:LOCALAPPDATA 'StockLitePrintBridge'
-    if (-not (Test-Path -LiteralPath $dir)) {
-        New-Item -ItemType Directory -Path $dir -Force | Out-Null
-    }
+    try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
+    $ErrorActionPreference = 'Stop'
 
-    $vbsPath = Join-Path $dir 'start-bridge.vbs'
+    # Stop any older running instance of StockLitePrintBridge (current user only)
+    try {
+        $oldProcs = Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe' OR Name = 'pwsh.exe'" -ErrorAction SilentlyContinue |
+            Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine -like '*StockLitePrintBridge*bridge.ps1*' }
+        foreach ($proc in $oldProcs) {
+            try { Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue } catch {}
+        }
+        if ($oldProcs) { Start-Sleep -Milliseconds 600 }
+    } catch {}
+
+    # Write silent VBScript launcher (ANSI-safe, expands %LOCALAPPDATA% at runtime)
     $vbsLines = @(
         'Set shell = CreateObject("WScript.Shell")',
         'dir = shell.ExpandEnvironmentStrings("%LOCALAPPDATA%") & "\\StockLitePrintBridge"',
-        'shell.Run "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File """ & dir & "\\bridge.ps1""", 0, False'
+        'psScript = dir & "\\bridge.ps1"',
+        'shell.Run "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File """ & psScript & """", 0, False'
     )
-    [System.IO.File]::WriteAllLines($vbsPath, [string[]]$vbsLines, (New-Object System.Text.UTF8Encoding $false))
+    [System.IO.File]::WriteAllLines($vbsPath, [string[]]$vbsLines, [System.Text.Encoding]::Default)
 
+    $launchCmd = 'wscript.exe //B //Nologo "' + $vbsPath + '"'
+
+    # 1. Register in Windows HKCU Run (most reliable autostart on Windows 10/11, no admin needed)
+    try {
+        $runKey = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'
+        if (-not (Test-Path -LiteralPath $runKey)) {
+            New-Item -Path $runKey -Force | Out-Null
+        }
+        Set-ItemProperty -Path $runKey -Name 'StockLitePrintBridge' -Value $launchCmd
+    } catch {
+        Write-BridgeLog ("[WARN] Run key: " + $_.Exception.Message)
+    }
+
+    # 2. Copy launcher into Startup folder as secondary autostart
     try {
         $startupDir = [Environment]::GetFolderPath('Startup')
         if ($startupDir -and (Test-Path -LiteralPath $startupDir)) {
             Copy-Item -LiteralPath $vbsPath -Destination (Join-Path $startupDir 'StockLite-Pont-Impression.vbs') -Force
         }
-    } catch {}
+    } catch {
+        Write-BridgeLog ("[WARN] Startup folder: " + $_.Exception.Message)
+    }
 
+    # 3. Register stocklite-print:// custom protocol so StockLite can wake the bridge on demand
     try {
         $regRoot = 'HKCU:\\Software\\Classes\\stocklite-print'
         $regCmd = 'HKCU:\\Software\\Classes\\stocklite-print\\shell\\open\\command'
         New-Item -Path $regCmd -Force | Out-Null
         Set-ItemProperty -Path $regRoot -Name '(default)' -Value 'URL:StockLite Pont Impression'
         Set-ItemProperty -Path $regRoot -Name 'URL Protocol' -Value ''
-        Set-ItemProperty -Path $regCmd -Name '(default)' -Value ('wscript.exe "' + $vbsPath + '"')
-    } catch {}
+        Set-ItemProperty -Path $regCmd -Name '(default)' -Value $launchCmd
+    } catch {
+        Write-BridgeLog ("[WARN] Protocol key: " + $_.Exception.Message)
+    }
 
+    # 4. Write uninstall helper
     try {
         $uninstPath = Join-Path $dir 'Desinstaller-Pont.bat'
         $uninstLines = @(
             '@echo off',
             'del /f /q "%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\StockLite-Pont-Impression.vbs" 2>nul',
+            'reg delete "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" /v StockLitePrintBridge /f >nul 2>&1',
             'reg delete "HKCU\\Software\\Classes\\stocklite-print" /f >nul 2>&1',
             'echo Pont StockLite retire du demarrage automatique.',
             'pause'
         )
         [System.IO.File]::WriteAllLines($uninstPath, [string[]]$uninstLines, [System.Text.Encoding]::ASCII)
     } catch {}
-
-    $alreadyUp = $false
-    try {
-        $null = Invoke-RestMethod -Uri ("http://127.0.0.1:" + $port + "/health") -TimeoutSec 1
-        $alreadyUp = $true
-    } catch {}
-
-    if (-not $alreadyUp) {
-        Start-Process -FilePath 'wscript.exe' -ArgumentList ('"' + $vbsPath + '"')
-    }
-
-    Write-Host "Installation et demarrage du pont d'impression StockLite..." -ForegroundColor Cyan
-    $info = $null
-    for ($i = 0; $i -lt 16; $i++) {
-        Start-Sleep -Milliseconds 500
-        try {
-            $info = Invoke-RestMethod -Uri ("http://127.0.0.1:" + $port + "/printers") -TimeoutSec 1
-            if ($info -and $info.ok) { break }
-        } catch {}
-    }
-
-    if ($info -and $info.ok) {
-        Write-Host ""
-        Write-Host "[OK] Pont d'impression StockLite actif en arriere-plan (port $port)." -ForegroundColor Green
-        Write-Host "[OK] Demarrage automatique avec Windows active (aucune fenetre noire)." -ForegroundColor Green
-        Write-Host "[OK] Lancement automatique a la connexion StockLite active (stocklite-print://)." -ForegroundColor Green
-        if ($info.printers) {
-            Write-Host "[OK] Imprimantes Windows detectees :" -ForegroundColor Green
-            foreach ($p in $info.printers) {
-                Write-Host ("     - " + $p)
-            }
-        }
-        Write-Host ""
-        Write-Host "Vous pouvez maintenant retourner dans StockLite. Fermeture automatique dans 4 secondes..." -ForegroundColor Cyan
-        Start-Sleep -Seconds 4
-    } else {
-        Write-Host "[INFO] Demarrage en cours... Verifiez dans StockLite en cliquant sur Detecter." -ForegroundColor Yellow
-        Start-Sleep -Seconds 4
-    }
-    exit 0
 }
 
 $csharp = @'
@@ -304,18 +312,26 @@ namespace StockLiteBridge
             _json.MaxJsonLength = 20 * 1024 * 1024;
         }
 
+        private void SafeLog(string msg)
+        {
+            try
+            {
+                Console.WriteLine(msg);
+            }
+            catch { }
+        }
+
         public void Run()
         {
             TcpListener listener = new TcpListener(IPAddress.Loopback, _port);
             listener.Start();
-            Console.WriteLine("[OK] Pont d'impression StockLite actif sur http://127.0.0.1:" + _port);
-            Console.WriteLine("[OK] Imprimantes Windows detectees :");
+            SafeLog("[OK] Pont d'impression StockLite actif sur http://127.0.0.1:" + _port);
+            SafeLog("[OK] Imprimantes Windows detectees :");
             foreach (string p in GetPrinters())
             {
-                Console.WriteLine("     - " + p);
+                SafeLog("     - " + p);
             }
-            Console.WriteLine("[INFO] Laissez cette fenetre ouverte (reduite) pendant l'utilisation de StockLite.");
-            Console.WriteLine("");
+            SafeLog("");
 
             while (true)
             {
@@ -402,7 +418,7 @@ namespace StockLiteBridge
                         Dictionary<string, object> payload = new Dictionary<string, object>();
                         payload["ok"] = true;
                         payload["service"] = "stocklite-print-bridge";
-                        payload["version"] = "1.0";
+                        payload["version"] = "${LOCAL_BRIDGE_VERSION}";
                         payload["port"] = _port;
                         payload["defaultPrinter"] = GetDefaultPrinter();
                         payload["printers"] = GetPrinters();
@@ -469,7 +485,7 @@ namespace StockLiteBridge
                 }
             }
 
-            Console.WriteLine("[" + DateTime.Now.ToString("HH:mm:ss") + "] Imprime (" + usedMethod.ToUpperInvariant() + ") -> " + targetPrinter + " | " + jobName);
+            SafeLog("[" + DateTime.Now.ToString("HH:mm:ss") + "] Imprime (" + usedMethod.ToUpperInvariant() + ") -> " + targetPrinter + " | " + jobName);
             Dictionary<string, object> res = new Dictionary<string, object>();
             res["ok"] = true;
             res["printer"] = targetPrinter;
@@ -572,8 +588,11 @@ namespace StockLiteBridge
             byte[] bodyBytes = Encoding.UTF8.GetBytes(jsonBody ?? "");
             StringBuilder sb = new StringBuilder();
             sb.Append("HTTP/1.1 ").Append(statusCode).Append(" ").Append(reason).Append("\\r\\n");
-            sb.Append("Content-Type: application/json; charset=utf-8\\r\\n");
-            sb.Append("Content-Length: ").Append(bodyBytes.Length).Append("\\r\\n");
+            if (statusCode != 204)
+            {
+                sb.Append("Content-Type: application/json; charset=utf-8\\r\\n");
+                sb.Append("Content-Length: ").Append(bodyBytes.Length).Append("\\r\\n");
+            }
             sb.Append("Access-Control-Allow-Origin: *\\r\\n");
             sb.Append("Access-Control-Allow-Methods: GET, POST, OPTIONS\\r\\n");
             sb.Append("Access-Control-Allow-Headers: Content-Type\\r\\n");
@@ -581,7 +600,7 @@ namespace StockLiteBridge
             sb.Append("Connection: close\\r\\n\\r\\n");
             byte[] headerBytes = Encoding.ASCII.GetBytes(sb.ToString());
             stream.Write(headerBytes, 0, headerBytes.Length);
-            if (bodyBytes.Length > 0)
+            if (statusCode != 204 && bodyBytes.Length > 0)
             {
                 stream.Write(bodyBytes, 0, bodyBytes.Length);
             }
@@ -591,16 +610,81 @@ namespace StockLiteBridge
 }
 '@
 
-Write-Host "Demarrage du pont d'impression StockLite (80mm, sans QZ Tray)..." -ForegroundColor Cyan
-Add-Type -TypeDefinition $csharp -ReferencedAssemblies @('System.Drawing', 'System.Web.Extensions')
+if ($InstallAndLaunch) {
+    Write-BridgeLog "Installation et compilation rapide du pont d'impression StockLite v${LOCAL_BRIDGE_VERSION}..."
+    try {
+        if (Test-Path -LiteralPath $dllPath) {
+            Remove-Item -LiteralPath $dllPath -Force -ErrorAction SilentlyContinue
+        }
+        Add-Type -TypeDefinition $csharp -ReferencedAssemblies @('System.Drawing', 'System.Web.Extensions') -OutputAssembly $dllPath -OutputType Library
+        Write-BridgeLog "[OK] Module precompile pour un demarrage instantane."
+    } catch {
+        Write-BridgeLog ("[WARN] Precompilation ignoree (mode memoire utilise) : " + $_.Exception.Message)
+    }
 
+    $alreadyUp = $false
+    try {
+        $health = Invoke-RestMethod -Uri ("http://127.0.0.1:" + $port + "/health") -TimeoutSec 1
+        if ($health -and $health.ok) { $alreadyUp = $true }
+    } catch {}
+
+    if (-not $alreadyUp) {
+        Start-Process -FilePath 'wscript.exe' -ArgumentList ('//B //Nologo "' + $vbsPath + '"')
+    }
+
+    $info = $null
+    for ($i = 0; $i -lt 24; $i++) {
+        Start-Sleep -Milliseconds 400
+        try {
+            $info = Invoke-RestMethod -Uri ("http://127.0.0.1:" + $port + "/printers") -TimeoutSec 1
+            if ($info -and $info.ok) { break }
+        } catch {}
+    }
+
+    if ($info -and $info.ok) {
+        Write-BridgeLog ""
+        Write-BridgeLog "[OK] Pont d'impression StockLite v${LOCAL_BRIDGE_VERSION} actif en arriere-plan (port $port)."
+        Write-BridgeLog "[OK] Demarrage automatique Windows active (registre + dossier Demarrage)."
+        Write-BridgeLog "[OK] Reactivation automatique depuis StockLite activee (stocklite-print://)."
+        if ($info.printers) {
+            Write-BridgeLog "[OK] Imprimantes Windows detectees :"
+            foreach ($p in $info.printers) {
+                Write-BridgeLog ("     - " + $p)
+            }
+        }
+        Write-BridgeLog ""
+        Write-BridgeLog "Installation terminee ! Vous n'avez plus besoin de telecharger ce fichier."
+        Write-BridgeLog "Fermeture automatique dans 4 secondes..."
+        Start-Sleep -Seconds 4
+    } else {
+        Write-BridgeLog ("[INFO] Le pont ne repond pas encore. Journal : " + $logPath)
+        Start-Sleep -Seconds 5
+    }
+    exit 0
+}
+
+# Background launch mode (no console window required)
 try {
+    $loaded = $false
+    if (Test-Path -LiteralPath $dllPath) {
+        try {
+            [void][System.Reflection.Assembly]::LoadFrom($dllPath)
+            $loaded = $true
+        } catch {
+            Write-BridgeLog ("[WARN] Rechargement DLL impossible : " + $_.Exception.Message)
+        }
+    }
+    if (-not $loaded) {
+        Add-Type -TypeDefinition $csharp -ReferencedAssemblies @('System.Drawing', 'System.Web.Extensions')
+    }
+
+    Write-BridgeLog "Demarrage du pont d'impression StockLite v${LOCAL_BRIDGE_VERSION} sur 127.0.0.1:$port..."
     $server = New-Object StockLiteBridge.BridgeServer($port)
     $server.Run()
 } catch [System.Net.Sockets.SocketException] {
-    Write-Host "[INFO] Le port $port est deja utilise : le pont d'impression StockLite tourne probablement deja sur ce PC." -ForegroundColor Yellow
+    Write-BridgeLog "[INFO] Port $port deja utilise : une instance du pont StockLite est deja active."
 } catch {
-    Write-Host "[ERREUR] $($_.Exception.Message)" -ForegroundColor Red
+    Write-BridgeLog ("[ERREUR] " + $_.Exception.ToString())
 }
 `;
 
@@ -612,7 +696,7 @@ export function buildWindowsPrintBridgeBat(): string {
     'set "SELF=%~f0"',
     'set "DIR=%LOCALAPPDATA%\\StockLitePrintBridge"',
     'if not exist "%DIR%" mkdir "%DIR%"',
-    'powershell -NoProfile -ExecutionPolicy Bypass -Command "$lines = [System.IO.File]::ReadAllLines($env:SELF, [System.Text.Encoding]::UTF8); $idx = [Array]::IndexOf($lines, \'# === STOCKLITE_PS1_START ===\'); if ($idx -ge 0) { [string[]]$body = $lines[($idx+1)..($lines.Length-1)]; [System.IO.File]::WriteAllLines((Join-Path $env:DIR \'bridge.ps1\'), $body, (New-Object System.Text.UTF8Encoding $false)) }"',
+    'powershell -NoProfile -ExecutionPolicy Bypass -Command "$lines = [System.IO.File]::ReadAllLines($env:SELF, [System.Text.Encoding]::UTF8); $idx = [Array]::IndexOf($lines, \'# === STOCKLITE_PS1_START ===\'); if ($idx -ge 0) { [string[]]$body = $lines[($idx+1)..($lines.Length-1)]; [System.IO.File]::WriteAllLines((Join-Path $env:DIR \'bridge.ps1\'), $body, (New-Object System.Text.UTF8Encoding $true)) }"',
     'powershell -NoProfile -ExecutionPolicy Bypass -File "%DIR%\\bridge.ps1" -InstallAndLaunch',
     'exit /b',
     '# === STOCKLITE_PS1_START ===',

@@ -22,6 +22,7 @@ import {
   type StationDispatchInput,
 } from '../lib/orderKitchenPrint';
 import {
+  BRIDGE_STATUS_EVENT,
   connectQzTray,
   downloadQzOverrideCert,
   downloadWindowsPrintBridge,
@@ -32,7 +33,9 @@ import {
   probeLocalBridge,
   resolveTargetOsPrinter,
   saveDirectPrintConfig,
+  wakeAndProbeLocalBridge,
   type DirectPrintConfig,
+  type LocalBridgeProbeResult,
 } from '../lib/directPrint';
 
 interface KitchenDispatchModalProps {
@@ -157,6 +160,51 @@ export function KitchenDispatchModal({
     } finally {
       setProbingQz(false);
     }
+  }, []);
+
+  const handleWakeBridge = useCallback(async () => {
+    setProbingQz(true);
+    setTestNotice(null);
+    try {
+      const cfgUrl = getDirectPrintConfig().bridgeUrl;
+      const bridge = await wakeAndProbeLocalBridge(cfgUrl, {
+        maxWaitMs: 8000,
+        intervalMs: 800,
+      });
+      if (bridge.ok) {
+        setBridgeConnected(true);
+        setBridgePrintUrl(bridge.printUrl);
+        setQzConnected(false);
+        setOsPrinters(bridge.printers);
+        setOsDefaultPrinter(bridge.defaultPrinter);
+        setTestNotice({
+          ok: true,
+          text: `Pont démarré (${bridge.printers.length} imprimante${bridge.printers.length > 1 ? 's' : ''} détectée${bridge.printers.length > 1 ? 's' : ''}).`,
+        });
+      } else {
+        setTestNotice({
+          ok: false,
+          text: 'Le pont ne répond pas encore. S’il n’est pas encore installé (ou si vous utilisez l’ancienne version), téléchargez et exécutez StockLite-Pont-Impression.bat une seule fois.',
+        });
+      }
+    } finally {
+      setProbingQz(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const onStatus = (e: Event) => {
+      const detail = (e as CustomEvent<LocalBridgeProbeResult>).detail;
+      if (detail?.ok) {
+        setBridgeConnected(true);
+        setBridgePrintUrl(detail.printUrl);
+        setQzConnected(false);
+        setOsPrinters(detail.printers);
+        setOsDefaultPrinter(detail.defaultPrinter);
+      }
+    };
+    window.addEventListener(BRIDGE_STATUS_EVENT, onStatus);
+    return () => window.removeEventListener(BRIDGE_STATUS_EVENT, onStatus);
   }, []);
 
   useEffect(() => {
@@ -474,20 +522,33 @@ export function KitchenDispatchModal({
                       Pont local Windows StockLite (sans QZ Tray, sans certificat)
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      downloadWindowsPrintBridge();
-                      setTestNotice({
-                        ok: true,
-                        text: 'Fichier « StockLite-Pont-Impression.bat » téléchargé. Double-cliquez dessus sur votre PC Windows, puis cliquez sur Détecter.',
-                      });
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-500 transition"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    Télécharger le pont Windows (.bat)
-                  </button>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {!bridgeConnected && (
+                      <button
+                        type="button"
+                        disabled={probingQz}
+                        onClick={() => void handleWakeBridge()}
+                        className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-blue-500 transition disabled:opacity-50"
+                      >
+                        <Zap className="h-3.5 w-3.5" />
+                        {probingQz ? 'Démarrage…' : 'Démarrer le pont'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        downloadWindowsPrintBridge();
+                        setTestNotice({
+                          ok: true,
+                          text: 'Fichier « StockLite-Pont-Impression.bat » téléchargé. Double-cliquez dessus une seule fois sur votre PC Windows, puis cliquez sur Détecter.',
+                        });
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-500 transition"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Télécharger le pont Windows (.bat)
+                    </button>
+                  </div>
                 </div>
                 <ol className="list-decimal pl-4 space-y-0.5 text-[11px] leading-relaxed text-slate-700">
                   <li>
@@ -694,12 +755,21 @@ export function KitchenDispatchModal({
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
+                  disabled={probingQz}
+                  onClick={() => void handleWakeBridge()}
+                  className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-500 transition disabled:opacity-50"
+                >
+                  <Zap className="h-3 w-3" />
+                  Démarrer
+                </button>
+                <button
+                  type="button"
                   onClick={() => {
                     downloadWindowsPrintBridge();
                     setShowConfig(true);
                     setTestNotice({
                       ok: true,
-                      text: 'Fichier « StockLite-Pont-Impression.bat » téléchargé. Double-cliquez dessus puis cliquez sur Détecter.',
+                      text: 'Fichier « StockLite-Pont-Impression.bat » téléchargé. Double-cliquez dessus une seule fois puis cliquez sur Détecter.',
                     });
                   }}
                   className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500 transition"

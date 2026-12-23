@@ -3,15 +3,19 @@ import { downloadQzOverrideCert, getOrCreateQzIdentity } from './qzCert';
 import {
   DEFAULT_LOCAL_BRIDGE_ORIGIN,
   DEFAULT_LOCAL_BRIDGE_PRINT_URL,
+  LOCAL_BRIDGE_VERSION,
   downloadWindowsPrintBridge,
 } from './localBridgeGenerator';
 
 export {
   DEFAULT_LOCAL_BRIDGE_ORIGIN,
   DEFAULT_LOCAL_BRIDGE_PRINT_URL,
+  LOCAL_BRIDGE_VERSION,
   downloadQzOverrideCert,
   downloadWindowsPrintBridge,
 };
+
+export const BRIDGE_STATUS_EVENT = 'stocklite:bridge-status';
 
 /* ═══════════════════════════════════════════════════════════════════════
    IMPRESSION DIRECTE 80mm VERS IMPRIMANTES RESPECTIVES (QZ TRAY / BRIDGE)
@@ -214,6 +218,19 @@ export interface LocalBridgeProbeResult {
   printUrl: string;
   printers: string[];
   defaultPrinter: string | null;
+  version: string | null;
+}
+
+let inFlightEnsurePromise: Promise<LocalBridgeProbeResult> | null = null;
+let autoWakeAttemptedInTab = false;
+
+function emitBridgeStatus(result: LocalBridgeProbeResult): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(new CustomEvent<LocalBridgeProbeResult>(BRIDGE_STATUS_EVENT, { detail: result }));
+  } catch {
+    // ignore event errors
+  }
 }
 
 function resolveBridgeEndpoints(configuredUrl?: string): { baseUrl: string; printUrl: string } {
@@ -259,12 +276,13 @@ export async function probeLocalBridge(
       signal: controller.signal,
     });
     if (!res.ok) {
-      return { ok: false, baseUrl, printUrl, printers: [], defaultPrinter: null };
+      return { ok: false, baseUrl, printUrl, printers: [], defaultPrinter: null, version: null };
     }
     const data = (await res.json()) as {
       ok?: boolean;
       printers?: unknown;
       defaultPrinter?: unknown;
+      version?: unknown;
     };
     const printers = Array.isArray(data?.printers)
       ? data.printers.filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
@@ -273,42 +291,82 @@ export async function probeLocalBridge(
       typeof data?.defaultPrinter === 'string' && data.defaultPrinter.trim()
         ? data.defaultPrinter.trim()
         : null;
+    const version =
+      typeof data?.version === 'string' && data.version.trim() ? data.version.trim() : null;
     const ok = Boolean(data?.ok !== false);
-    if (ok) {
-      markLocalBridgeInstalled();
-    }
-    return {
+    const result: LocalBridgeProbeResult = {
       ok,
       baseUrl,
       printUrl,
       printers,
       defaultPrinter,
+      version,
     };
+    if (ok) {
+      markLocalBridgeInstalled();
+      emitBridgeStatus(result);
+    }
+    return result;
   } catch {
-    return { ok: false, baseUrl, printUrl, printers: [], defaultPrinter: null };
+    return { ok: false, baseUrl, printUrl, printers: [], defaultPrinter: null, version: null };
   } finally {
     window.clearTimeout(timer);
   }
 }
 
 /**
- * Called automatically when the user connects to StockLite:
- * 1. Checks if the local Windows print bridge is already active (started via Windows Startup).
- * 2. If not active yet, and the bridge was previously installed on this PC,
- *    automatically invokes `stocklite-print://start` to launch it in the background.
+ * Triggers `stocklite-print://start` and polls until the local Windows bridge
+ * comes online (or `maxWaitMs` expires). Never throws.
  */
-export async function ensureLocalBridgeRunning(): Promise<LocalBridgeProbeResult> {
-  const cfg = getDirectPrintConfig();
-  const initial = await probeLocalBridge(cfg.bridgeUrl, 1200);
+export async function wakeAndProbeLocalBridge(
+  configuredUrl?: string,
+  options?: { maxWaitMs?: number; intervalMs?: number },
+): Promise<LocalBridgeProbeResult> {
+  const targetUrl = configuredUrl ?? getDirectPrintConfig().bridgeUrl;
+  const maxWaitMs = options?.maxWaitMs ?? 8000;
+  const intervalMs = options?.intervalMs ?? 800;
+
+  const initial = await probeLocalBridge(targetUrl, 1200);
   if (initial.ok) return initial;
 
-  if (!wasLocalBridgeInstalled()) {
-    return initial;
+  launchLocalPrintBridgeProtocol();
+  const deadline = Date.now() + maxWaitMs;
+  let last = initial;
+
+  while (Date.now() < deadline) {
+    await new Promise(resolve => window.setTimeout(resolve, intervalMs));
+    last = await probeLocalBridge(targetUrl, 1200);
+    if (last.ok) return last;
   }
 
-  launchLocalPrintBridgeProtocol();
-  await new Promise(resolve => window.setTimeout(resolve, 1800));
-  return probeLocalBridge(cfg.bridgeUrl, 2000);
+  return last;
+}
+
+/**
+ * Called automatically when the user opens/connects to StockLite:
+ * 1. Checks if the local Windows print bridge is already active (started via Windows Startup / HKCU Run).
+ * 2. If not active yet, and the bridge was previously installed on this PC,
+ *    automatically invokes `stocklite-print://start` and polls until it responds.
+ */
+export async function ensureLocalBridgeRunning(): Promise<LocalBridgeProbeResult> {
+  if (inFlightEnsurePromise) return inFlightEnsurePromise;
+
+  inFlightEnsurePromise = (async () => {
+    const cfg = getDirectPrintConfig();
+    const initial = await probeLocalBridge(cfg.bridgeUrl, 1200);
+    if (initial.ok) return initial;
+
+    if (!wasLocalBridgeInstalled() || autoWakeAttemptedInTab) {
+      return initial;
+    }
+
+    autoWakeAttemptedInTab = true;
+    return wakeAndProbeLocalBridge(cfg.bridgeUrl, { maxWaitMs: 8000, intervalMs: 800 });
+  })().finally(() => {
+    inFlightEnsurePromise = null;
+  });
+
+  return inFlightEnsurePromise;
 }
 
 export async function getOsDefaultPrinter(): Promise<string | null> {
