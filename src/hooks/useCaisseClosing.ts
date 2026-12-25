@@ -92,24 +92,31 @@ export function useCaisseClosing(locationId?: string | null, tenantId?: string |
   }, [fetchClosings, tenantId]);
 
   const computeExpected = useCallback(async (periodStart: string, periodEnd: string, caisse?: string | null): Promise<ExpectedByMethod[]> => {
-    const cId = caisse ?? caisseId;
-    let posQuery = supabase.from('pos_sales').select('id, created_at').gte('created_at', periodStart).lte('created_at', periodEnd);
-    if (locationId) posQuery = posQuery.eq('location_id', locationId);
-    if (cId) posQuery = posQuery.eq('caisse_id', cId);
-    const { data: posSales } = await posQuery;
+    const cId = caisse !== undefined ? caisse : caisseId;
+    let posQuery = supabase.from('pos_sales').select('id, created_at');
+    if (cId) {
+      posQuery = posQuery.eq('caisse_id', cId);
+    } else {
+      posQuery = posQuery.gte('created_at', periodStart).lte('created_at', periodEnd);
+      if (locationId) posQuery = posQuery.eq('location_id', locationId);
+    }
+    const { data: posSales, error: posErr } = await posQuery;
+    if (posErr) throw new Error(translateError(posErr.message));
     const inPeriod = (posSales ?? []) as { id: string }[];
     const map: Record<string, number> = {};
 
     if (inPeriod.length) {
       const saleIds = inPeriod.map(s => s.id);
-      const { data: pays } = await supabase.from('pos_payments').select('method, amount').in('sale_id', saleIds);
+      const { data: pays, error: paysErr } = await supabase.from('pos_payments').select('method, amount').in('sale_id', saleIds);
+      if (paysErr) throw new Error(translateError(paysErr.message));
       for (const p of (pays ?? []) as { method: string; amount: number }[]) map[p.method] = (map[p.method] ?? 0) + Number(p.amount);
     }
 
     let opsQuery = supabase.from('accounting_entries').select('amount, payment_method, date, caisse_id').eq('source', 'caisse');
     if (cId) opsQuery = opsQuery.eq('caisse_id', cId);
     else opsQuery = opsQuery.gte('date', periodStart).lte('date', periodEnd);
-    const { data: ops } = await opsQuery;
+    const { data: ops, error: opsErr } = await opsQuery;
+    if (opsErr) throw new Error(translateError(opsErr.message));
     for (const op of (ops ?? []) as { amount: number; payment_method: string }[]) {
       const method = op.payment_method ?? 'espèces';
       map[method] = (map[method] ?? 0) - Number(op.amount);
@@ -123,15 +130,21 @@ export function useCaisseClosing(locationId?: string | null, tenantId?: string |
   }, [locationId, caisseId]);
 
   const computeProductSales = useCallback(async (periodStart: string, periodEnd: string, caisse?: string | null): Promise<ProductSaleSummary[]> => {
-    const cId = caisse ?? caisseId;
-    let posQuery = supabase.from('pos_sales').select('id').gte('created_at', periodStart).lte('created_at', periodEnd);
-    if (locationId) posQuery = posQuery.eq('location_id', locationId);
-    if (cId) posQuery = posQuery.eq('caisse_id', cId);
-    const { data: posSales } = await posQuery;
+    const cId = caisse !== undefined ? caisse : caisseId;
+    let posQuery = supabase.from('pos_sales').select('id');
+    if (cId) {
+      posQuery = posQuery.eq('caisse_id', cId);
+    } else {
+      posQuery = posQuery.gte('created_at', periodStart).lte('created_at', periodEnd);
+      if (locationId) posQuery = posQuery.eq('location_id', locationId);
+    }
+    const { data: posSales, error: posErr } = await posQuery;
+    if (posErr) throw new Error(translateError(posErr.message));
     const saleIds = (posSales ?? []).map(s => s.id);
     if (!saleIds.length) return [];
 
-    const { data: items } = await supabase.from('pos_sale_items').select('description, quantity, total').in('sale_id', saleIds);
+    const { data: items, error: itemsErr } = await supabase.from('pos_sale_items').select('description, quantity, total').in('sale_id', saleIds);
+    if (itemsErr) throw new Error(translateError(itemsErr.message));
     const map: Record<string, { total_quantity: number; total_amount: number }> = {};
     for (const item of (items ?? []) as { description: string; quantity: number; total: number }[]) {
       if (!map[item.description]) map[item.description] = { total_quantity: 0, total_amount: 0 };
@@ -142,11 +155,16 @@ export function useCaisseClosing(locationId?: string | null, tenantId?: string |
   }, [locationId, caisseId]);
 
   const computePosJournal = useCallback(async (periodStart: string, periodEnd: string, caisse?: string | null): Promise<PosJournalEntry[]> => {
-    const cId = caisse ?? caisseId;
-    let posQuery = supabase.from('pos_sales').select('id, sale_number, created_at, customer_id, total').gte('created_at', periodStart).lte('created_at', periodEnd).order('created_at', { ascending: false });
-    if (locationId) posQuery = posQuery.eq('location_id', locationId);
-    if (cId) posQuery = posQuery.eq('caisse_id', cId);
-    const { data: posSales } = await posQuery;
+    const cId = caisse !== undefined ? caisse : caisseId;
+    let posQuery = supabase.from('pos_sales').select('id, sale_number, created_at, customer_id, total').order('created_at', { ascending: false });
+    if (cId) {
+      posQuery = posQuery.eq('caisse_id', cId);
+    } else {
+      posQuery = posQuery.gte('created_at', periodStart).lte('created_at', periodEnd);
+      if (locationId) posQuery = posQuery.eq('location_id', locationId);
+    }
+    const { data: posSales, error: posErr } = await posQuery;
+    if (posErr) throw new Error(translateError(posErr.message));
     const rows = (posSales ?? []) as { id: string; sale_number: string; created_at: string; customer_id: string | null; total: number }[];
     if (!rows.length) return [];
 
@@ -158,7 +176,8 @@ export function useCaisseClosing(locationId?: string | null, tenantId?: string |
     }
 
     const saleIds = rows.map(s => s.id);
-    const { data: pays } = await supabase.from('pos_payments').select('sale_id, method').in('sale_id', saleIds);
+    const { data: pays, error: paysErr } = await supabase.from('pos_payments').select('sale_id, method').in('sale_id', saleIds);
+    if (paysErr) throw new Error(translateError(paysErr.message));
     const payMap = new Map<string, string[]>();
     for (const p of (pays ?? []) as { sale_id: string; method: string }[]) {
       const arr = payMap.get(p.sale_id) ?? [];
@@ -180,7 +199,8 @@ export function useCaisseClosing(locationId?: string | null, tenantId?: string |
   const computeInvoiceJournal = useCallback(async (periodStart: string, periodEnd: string): Promise<InvoiceJournalEntry[]> => {
     let invQuery = supabase.from('invoices').select('id, invoice_number, date, customer_id, total, amount_paid, status').gte('date', periodStart.slice(0, 10)).lte('date', periodEnd.slice(0, 10)).order('date', { ascending: false });
     if (locationId) invQuery = invQuery.eq('location_id', locationId);
-    const { data: invRows } = await invQuery;
+    const { data: invRows, error: invErr } = await invQuery;
+    if (invErr) throw new Error(translateError(invErr.message));
     const rows = (invRows ?? []) as { id: string; invoice_number: string; date: string; customer_id: string; total: number; amount_paid: number; status: string }[];
     if (!rows.length) return [];
 
@@ -203,17 +223,23 @@ export function useCaisseClosing(locationId?: string | null, tenantId?: string |
   }, [locationId]);
 
   const computePaymentSummary = useCallback(async (periodStart: string, periodEnd: string, caisse?: string | null): Promise<PaymentSummaryEntry[]> => {
-    const cId = caisse ?? caisseId;
+    const cId = caisse !== undefined ? caisse : caisseId;
 
     // POS payments
-    let posQuery = supabase.from('pos_sales').select('id').gte('created_at', periodStart).lte('created_at', periodEnd);
-    if (locationId) posQuery = posQuery.eq('location_id', locationId);
-    if (cId) posQuery = posQuery.eq('caisse_id', cId);
-    const { data: posSales } = await posQuery;
+    let posQuery = supabase.from('pos_sales').select('id');
+    if (cId) {
+      posQuery = posQuery.eq('caisse_id', cId);
+    } else {
+      posQuery = posQuery.gte('created_at', periodStart).lte('created_at', periodEnd);
+      if (locationId) posQuery = posQuery.eq('location_id', locationId);
+    }
+    const { data: posSales, error: posErr } = await posQuery;
+    if (posErr) throw new Error(translateError(posErr.message));
     const posSaleIds = (posSales ?? []).map(s => s.id);
     const posMap: Record<string, { amount: number; count: number }> = {};
     if (posSaleIds.length) {
-      const { data: pays } = await supabase.from('pos_payments').select('method, amount').in('sale_id', posSaleIds);
+      const { data: pays, error: paysErr } = await supabase.from('pos_payments').select('method, amount').in('sale_id', posSaleIds);
+      if (paysErr) throw new Error(translateError(paysErr.message));
       for (const p of (pays ?? []) as { method: string; amount: number }[]) {
         if (!posMap[p.method]) posMap[p.method] = { amount: 0, count: 0 };
         posMap[p.method].amount += Number(p.amount);
@@ -224,7 +250,8 @@ export function useCaisseClosing(locationId?: string | null, tenantId?: string |
     // Invoice payments (customer payments table)
     let payQuery = supabase.from('payments').select('method, amount, payment_date').gte('payment_date', periodStart.slice(0, 10)).lte('payment_date', periodEnd.slice(0, 10));
     if (locationId) payQuery = payQuery.eq('location_id', locationId);
-    const { data: invPays } = await payQuery;
+    const { data: invPays, error: invPayErr } = await payQuery;
+    if (invPayErr) throw new Error(translateError(invPayErr.message));
     const invMap: Record<string, { amount: number; count: number }> = {};
     for (const p of (invPays ?? []) as { method: string; amount: number }[]) {
       if (!invMap[p.method]) invMap[p.method] = { amount: 0, count: 0 };
@@ -319,27 +346,34 @@ export function useCaisseClosing(locationId?: string | null, tenantId?: string |
     expense_count: number;
     theoretical_balance: number;
   }> => {
-    const cId = caisse ?? caisseId;
+    const cId = caisse !== undefined ? caisse : caisseId;
 
     // Fond de caisse from the selected caisse
     let opening_amount = 0;
     if (cId) {
-      const { data: caisseRow } = await supabase.from('caisses').select('opening_amount').eq('id', cId).maybeSingle();
+      const { data: caisseRow, error: caisseErr } = await supabase.from('caisses').select('opening_amount').eq('id', cId).maybeSingle();
+      if (caisseErr) throw new Error(translateError(caisseErr.message));
       opening_amount = Number((caisseRow as { opening_amount?: number } | null)?.opening_amount ?? 0);
     }
 
     // Total POS sales for the period
-    let posQuery = supabase.from('pos_sales').select('id, total').gte('created_at', periodStart).lte('created_at', periodEnd);
-    if (locationId) posQuery = posQuery.eq('location_id', locationId);
-    if (cId) posQuery = posQuery.eq('caisse_id', cId);
-    const { data: posSales } = await posQuery;
+    let posQuery = supabase.from('pos_sales').select('id, total');
+    if (cId) {
+      posQuery = posQuery.eq('caisse_id', cId);
+    } else {
+      posQuery = posQuery.gte('created_at', periodStart).lte('created_at', periodEnd);
+      if (locationId) posQuery = posQuery.eq('location_id', locationId);
+    }
+    const { data: posSales, error: posErr } = await posQuery;
+    if (posErr) throw new Error(translateError(posErr.message));
     const total_sales = (posSales ?? []).reduce((s, r) => s + Number((r as { total: number }).total), 0);
 
     // Cash expenses (accounting_entries source='caisse')
     let opsQuery = supabase.from('accounting_entries').select('amount, payment_method, date, caisse_id').eq('source', 'caisse');
     if (cId) opsQuery = opsQuery.eq('caisse_id', cId);
     else opsQuery = opsQuery.gte('date', periodStart).lte('date', periodEnd);
-    const { data: ops } = await opsQuery;
+    const { data: ops, error: opsErr } = await opsQuery;
+    if (opsErr) throw new Error(translateError(opsErr.message));
     const opsRows = (ops ?? []) as { amount: number }[];
     const total_expenses = opsRows.reduce((s, o) => s + Number(o.amount), 0);
     const expense_count = opsRows.length;

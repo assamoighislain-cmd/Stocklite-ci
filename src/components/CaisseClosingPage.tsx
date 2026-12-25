@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Calculator, CheckCircle, Clock, ChevronDown, ChevronUp,
   AlertTriangle, TrendingUp, TrendingDown, Printer, ShoppingBag,
@@ -416,13 +416,16 @@ export function CaisseClosingPage({
   const [dateEnd, setDateEnd]     = useState(todayLocal());
   const [computing, setComputing]   = useState(false);
 
-  // When a caisse is selected, the period is derived from the caisse session itself
+  // When a caisse is selected, the period is derived from the caisse session itself.
+  // Do NOT call new Date().toISOString() during render here — it changes every render
+  // and causes an infinite reload loop when an open caisse is selected.
   const selectedCaisse = caisses.find(c => c.id === caisseId) ?? null;
   const caisseDriven = !!selectedCaisse;
-  const effectiveStart = caisseDriven ? selectedCaisse!.opened_at : `${dateStart}T00:00:00.000`;
-  const effectiveEnd = caisseDriven
-    ? (selectedCaisse!.closed_at ?? new Date().toISOString())
-    : `${dateEnd || dateStart}T23:59:59.999`;
+  const selectedCaisseOpenedAt = selectedCaisse?.opened_at ?? null;
+  const selectedCaisseClosedAt = selectedCaisse?.closed_at ?? null;
+  const effectiveStart = caisseDriven ? selectedCaisseOpenedAt! : `${dateStart}T00:00:00.000`;
+  const [resolvedPeriodEnd, setResolvedPeriodEnd] = useState<string>(() => `${todayLocal()}T23:59:59.999`);
+  const requestIdRef = useRef(0);
   const [saving, setSaving]         = useState(false);
   const [pdfSaving, setPdfSaving]   = useState(false);
 
@@ -445,12 +448,17 @@ export function CaisseClosingPage({
 
   // Auto-load data when caisse or period changes
   const loadData = useCallback(async () => {
+    const reqId = ++requestIdRef.current;
+    const start = caisseDriven ? selectedCaisseOpenedAt! : `${dateStart}T00:00:00.000`;
+    const end = caisseDriven
+      ? (selectedCaisseClosedAt ?? new Date().toISOString())
+      : `${dateEnd || dateStart}T23:59:59.999`;
+    const cId = caisseId;
+
+    setResolvedPeriodEnd(end);
     setComputing(true);
     setError(null);
     try {
-      const start = effectiveStart;
-      const end = effectiveEnd;
-      const cId = caisseId;
       const [expected, products, posJ, invJ, paySum, cashSum] = await Promise.all([
         computeExpected(start, end, cId),
         computeProductSales(start, end, cId),
@@ -459,6 +467,7 @@ export function CaisseClosingPage({
         computePaymentSummary(start, end, cId),
         computeCashSummary(start, end, cId),
       ]);
+      if (requestIdRef.current !== reqId) return;
       setLines(expected.map(e => ({
         method: e.method,
         expected: e.expected_amount,
@@ -471,16 +480,30 @@ export function CaisseClosingPage({
       setCashSummary(cashSum);
       setComputed(true);
     } catch (e) {
+      if (requestIdRef.current !== reqId) return;
       setError(e instanceof Error ? translateError(e.message) : 'Erreur lors du calcul');
       setComputed(true);
     } finally {
-      setComputing(false);
+      if (requestIdRef.current === reqId) {
+        setComputing(false);
+      }
     }
-  }, [computeExpected, computeProductSales, computePosJournal, computeInvoiceJournal, computePaymentSummary, computeCashSummary, caisseId, effectiveStart, effectiveEnd]);
+  }, [
+    computeExpected, computeProductSales, computePosJournal,
+    computeInvoiceJournal, computePaymentSummary, computeCashSummary,
+    caisseId, caisseDriven, selectedCaisseOpenedAt, selectedCaisseClosedAt,
+    dateStart, dateEnd,
+  ]);
 
   useEffect(() => {
-    if (computed) { setLines([]); setProductSales([]); setPosJournal([]); setInvoiceJournal([]); setPaymentSummary([]); setCashSummary(null); setComputed(false); }
-    loadData();
+    setLines([]);
+    setProductSales([]);
+    setPosJournal([]);
+    setInvoiceJournal([]);
+    setPaymentSummary([]);
+    setCashSummary(null);
+    setComputed(false);
+    void loadData();
   }, [loadData]);
 
   function setCounted(method: PaymentMethod, val: string) {
@@ -501,9 +524,12 @@ export function CaisseClosingPage({
     setSaving(true);
     setError(null);
     try {
+      const periodEndToSave = caisseDriven
+        ? (selectedCaisseClosedAt ?? new Date().toISOString())
+        : `${dateEnd || dateStart}T23:59:59.999`;
       await saveClosing({
         period_start: effectiveStart,
-        period_end: effectiveEnd,
+        period_end: periodEndToSave,
         caisse_id: caisseId,
         lines: lines.map(l => ({
           method: l.method,
@@ -530,9 +556,14 @@ export function CaisseClosingPage({
   async function loadHistProducts(c: CaisseClosing) {
     if (histProducts[c.id]) return;
     setHistLoading(p => ({ ...p, [c.id]: true }));
-    const products = await computeProductSales(c.period_start, c.period_end, c.caisse_id);
-    setHistProducts(p => ({ ...p, [c.id]: products }));
-    setHistLoading(p => ({ ...p, [c.id]: false }));
+    try {
+      const products = await computeProductSales(c.period_start, c.period_end, c.caisse_id);
+      setHistProducts(p => ({ ...p, [c.id]: products }));
+    } catch {
+      setHistProducts(p => ({ ...p, [c.id]: [] }));
+    } finally {
+      setHistLoading(p => ({ ...p, [c.id]: false }));
+    }
   }
 
   function toggleHistory(c: CaisseClosing) {
@@ -644,6 +675,14 @@ export function CaisseClosingPage({
           <div className="mx-5 my-4 flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-600">
             <AlertTriangle className="h-4 w-4 flex-shrink-0" />
             {error}
+          </div>
+        )}
+
+        {/* Loading state */}
+        {computing && !computed && !error && (
+          <div className="flex items-center justify-center gap-2.5 px-5 py-12 text-sm text-gray-500">
+            <RefreshCw className="h-4 w-4 animate-spin text-blue-600" />
+            Chargement des données de la caisse…
           </div>
         )}
 
@@ -980,7 +1019,7 @@ export function CaisseClosingPage({
                   try {
                     await exportLiveReportPdf({
                       dateStart: effectiveStart.slice(0, 10),
-                      dateEnd: effectiveEnd.slice(0, 10),
+                      dateEnd: (caisseDriven ? (selectedCaisseClosedAt ?? resolvedPeriodEnd) : `${dateEnd || dateStart}T23:59:59.999`).slice(0, 10),
                       caisseLabel: selectedCaisse
                         ? `${fmtDateTime(selectedCaisse.opened_at)} → ${selectedCaisse.closed_at ? fmtDateTime(selectedCaisse.closed_at) : 'en cours'}`
                         : 'Toutes les caisses',
