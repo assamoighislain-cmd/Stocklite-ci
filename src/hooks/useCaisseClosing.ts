@@ -247,13 +247,32 @@ export function useCaisseClosing(locationId?: string | null, tenantId?: string |
       }
     }
 
-    // Invoice payments (customer payments table)
-    let payQuery = supabase.from('payments').select('method, amount, payment_date').gte('payment_date', periodStart.slice(0, 10)).lte('payment_date', periodEnd.slice(0, 10));
-    if (locationId) payQuery = payQuery.eq('location_id', locationId);
+    // Invoice payments (customer payments table has no location_id; filter via invoices.location_id)
+    const payQuery = supabase
+      .from('payments')
+      .select('method, amount, payment_date, invoice_id')
+      .gte('payment_date', periodStart.slice(0, 10))
+      .lte('payment_date', periodEnd.slice(0, 10));
     const { data: invPays, error: invPayErr } = await payQuery;
     if (invPayErr) throw new Error(translateError(invPayErr.message));
+    let filteredInvPays = (invPays ?? []) as { method: string; amount: number; invoice_id: string | null }[];
+    if (locationId && filteredInvPays.length > 0) {
+      const invoiceIds = [...new Set(filteredInvPays.map(p => p.invoice_id).filter(Boolean) as string[])];
+      if (invoiceIds.length > 0) {
+        const { data: locInvs, error: locInvErr } = await supabase
+          .from('invoices')
+          .select('id')
+          .eq('location_id', locationId)
+          .in('id', invoiceIds);
+        if (locInvErr) throw new Error(translateError(locInvErr.message));
+        const allowedIds = new Set((locInvs ?? []).map(i => i.id));
+        filteredInvPays = filteredInvPays.filter(p => p.invoice_id !== null && allowedIds.has(p.invoice_id));
+      } else {
+        filteredInvPays = [];
+      }
+    }
     const invMap: Record<string, { amount: number; count: number }> = {};
-    for (const p of (invPays ?? []) as { method: string; amount: number }[]) {
+    for (const p of filteredInvPays) {
       if (!invMap[p.method]) invMap[p.method] = { amount: 0, count: 0 };
       invMap[p.method].amount += Number(p.amount);
       invMap[p.method].count += 1;
