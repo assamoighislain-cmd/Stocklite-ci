@@ -6,9 +6,22 @@ import type { CreateSaleInput, TenderInput } from './usePosSales';
 import { translateError } from '../lib/translateError';
 import {
   cacheOrders, getCachedOrders, cacheOrderLocally,
+  getCachedCustomers, getCachedCommerciaux,
   queueOp, broadcastTabSync, type QueuedOp,
 } from '../lib/offlineDb';
 import { isAppOnline } from '../lib/offlineMode';
+
+function sortOrdersDesc(list: Order[]): Order[] {
+  return [...list].sort((a, b) => {
+    const tA = new Date(a.created_at || a.date || 0).getTime() || 0;
+    const tB = new Date(b.created_at || b.date || 0).getTime() || 0;
+    if (tB !== tA) return tB - tA;
+    const dA = new Date(a.date || 0).getTime() || 0;
+    const dB = new Date(b.date || 0).getTime() || 0;
+    if (dB !== dA) return dB - dA;
+    return (b.order_number ?? '').localeCompare(a.order_number ?? '');
+  });
+}
 
 export interface LineItemInput {
   id?: string;
@@ -46,7 +59,7 @@ export function useOrders(locationId?: string | null, tenantId?: string | null) 
     if (!isAppOnline()) {
       const cached = await getCachedOrders<Order>();
       const filtered = locationId ? cached.filter(o => !o.location_id || o.location_id === locationId) : cached;
-      setOrders(filtered);
+      setOrders(sortOrdersDesc(filtered));
       setLoading(false);
       return;
     }
@@ -58,7 +71,7 @@ export function useOrders(locationId?: string | null, tenantId?: string | null) 
       if (error) {
         const cached = await getCachedOrders<Order>();
         const filtered = locationId ? cached.filter(o => !o.location_id || o.location_id === locationId) : cached;
-        setOrders(filtered);
+        setOrders(sortOrdersDesc(filtered));
         setLoading(false);
         return;
       }
@@ -93,12 +106,13 @@ export function useOrders(locationId?: string | null, tenantId?: string | null) 
         commercial: o.commercial_id ? commMap.get(o.commercial_id) : undefined,
         items: (itemsMap.get(o.id) ?? []).sort((a, b) => a.sort_order - b.sort_order),
       }));
-      setOrders(enriched);
-      await cacheOrders(enriched);
+      const sorted = sortOrdersDesc(enriched);
+      setOrders(sorted);
+      await cacheOrders(sorted);
     } catch {
       const cached = await getCachedOrders<Order>();
       const filtered = locationId ? cached.filter(o => !o.location_id || o.location_id === locationId) : cached;
-      setOrders(filtered);
+      setOrders(sortOrdersDesc(filtered));
     }
     setLoading(false);
   }, [locationId]);
@@ -167,16 +181,27 @@ export function useOrders(locationId?: string | null, tenantId?: string | null) 
         printed_at: null,
         created_at: now,
       }));
+      const [cachedCusts, cachedComms] = await Promise.all([
+        getCachedCustomers<Customer>().catch(() => [] as Customer[]),
+        getCachedCommerciaux<Commercial>().catch(() => [] as Commercial[]),
+      ]);
+      const customer = input.customer_id
+        ? (cachedCusts.find(c => c.id === input.customer_id) ?? orders.find(o => o.customer_id === input.customer_id)?.customer)
+        : undefined;
+      const commercial = input.commercial_id
+        ? (cachedComms.find(c => c.id === input.commercial_id) ?? orders.find(o => o.commercial_id === input.commercial_id)?.commercial)
+        : undefined;
       const localOrder = {
         id: ordId, order_number: ordNumber, customer_id: input.customer_id,
         commercial_id: input.commercial_id, location_id: locationId ?? null,
+        customer, commercial,
         date: input.date, status: 'brouillon', tax_rate: input.tax_rate,
         subtotal, tax_amount, total, notes: input.notes, created_by: null,
         contact_name: input.contact_name ?? null, contact_email: input.contact_email ?? null, contact_phone: input.contact_phone ?? null,
         items: localItems,
         created_at: now, updated_at: now,
       } as Order;
-      setOrders(prev => [localOrder, ...prev]);
+      setOrders(prev => sortOrdersDesc([localOrder, ...prev]));
       await cacheOrderLocally(localOrder);
       broadcastTabSync({ type: 'data-mutated', domains: ['orders'], timestamp: Date.now() });
       return localOrder;
@@ -573,6 +598,8 @@ export function useOrders(locationId?: string | null, tenantId?: string | null) 
     return {
       ...sale,
       customer: ord.customer ?? sale.customer,
+      commercial: ord.commercial ?? sale.commercial,
+      commercial_id: sale.commercial_id ?? ord.commercial_id ?? null,
     };
   }
 

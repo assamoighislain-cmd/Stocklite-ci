@@ -257,7 +257,11 @@ export function OrderDetail({
     setPdfError(null);
     try {
       const html = buildOrderCashReceiptHtml(
-        { ...sale, customer: sale.customer ?? order.customer },
+        {
+          ...sale,
+          customer: sale.customer ?? order.customer,
+          commercial: sale.commercial ?? order.commercial,
+        },
         settings,
         products,
         order.order_number,

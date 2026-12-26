@@ -171,6 +171,7 @@ function buildReceiptHtml(sale: PosSale, settings: CompanySettings | null, produ
 <div class="ticket-meta">${sale.sale_number}</div>
 <div class="ticket-meta">${date}</div>
 ${sale.customer ? `<div class="customer">Client : ${sale.customer.name}</div>` : ''}
+${sale.commercial ? `<div class="customer">Commercial : ${sale.commercial.name}</div>` : ''}
 ${payStatus === 'non_regle' ? `<div class="status-unpaid">NON RÉGLÉ — À PAYER</div>` : payStatus === 'partiel' ? `<div class="status-unpaid">RÈGLEMENT PARTIEL</div>` : ''}
 
 <hr class="sep">
@@ -316,6 +317,7 @@ function buildOrderTicketHtml(sale: PosSale, settings: CompanySettings | null, p
 <div class="meta">${sale.sale_number}</div>
 <div class="meta">${date}</div>
 ${sale.customer ? `<div class="customer">${sale.customer.name}</div>` : ''}
+${sale.commercial ? `<div class="meta">Commercial : ${sale.commercial.name}</div>` : ''}
 
 <hr class="sep-solid">
 
@@ -870,7 +872,12 @@ export function PosPage({ posSales, products, customers, settings, families, com
         notes,
       };
       const sale = await onCreateSale(input);
-      setLastSale(sale);
+      const enrichedSale: PosSale = {
+        ...sale,
+        customer: sale.customer ?? (sale.customer_id ? customers.find(c => c.id === sale.customer_id) : undefined),
+        commercial: sale.commercial ?? (sale.commercial_id ? commerciaux.find(c => c.id === sale.commercial_id) : undefined),
+      };
+      setLastSale(enrichedSale);
     } catch (e) {
       setPosError(e instanceof Error ? translateError(e.message) : 'Erreur lors de l’enregistrement de la vente');
     } finally {
@@ -882,11 +889,20 @@ export function PosPage({ posSales, products, customers, settings, families, com
     await submitSale();
   }
 
+  function enrichSaleForReceipt(sale: PosSale): PosSale {
+    return {
+      ...sale,
+      customer: sale.customer ?? (sale.customer_id ? customers.find(c => c.id === sale.customer_id) : undefined),
+      commercial: sale.commercial ?? (sale.commercial_id ? commerciaux.find(c => c.id === sale.commercial_id) : undefined),
+    };
+  }
+
   function printReceipt(sale: PosSale) {
-    printInIframe(buildReceiptHtml(sale, settings, products));
+    const fullSale = enrichSaleForReceipt(sale);
+    printInIframe(buildReceiptHtml(fullSale, settings, products));
 
     const printerNames = new Set<string>();
-    for (const item of (sale.items ?? [])) {
+    for (const item of (fullSale.items ?? [])) {
       if (!item.product_id) continue;
       const prod = products.find(p => p.id === item.product_id);
       const fam = prod ? families.find(fa => fa.id === prod.family_id) : undefined;
@@ -895,7 +911,7 @@ export function PosPage({ posSales, products, customers, settings, families, com
 
     let delay = 800;
     for (const pn of printerNames) {
-      const html = buildOrderTicketHtml(sale, settings, pn, families, products);
+      const html = buildOrderTicketHtml(fullSale, settings, pn, families, products);
       if (!html) continue;
       setTimeout(() => printInIframe(html), delay);
       delay += 800;
@@ -907,7 +923,8 @@ export function PosPage({ posSales, products, customers, settings, families, com
   async function exportReceiptPdf(sale: PosSale) {
     setPdfExporting(true);
     try {
-      await exportHtmlToPdf(buildReceiptHtml(sale, settings, products), `${sale.sale_number}.pdf`, 'receipt');
+      const fullSale = enrichSaleForReceipt(sale);
+      await exportHtmlToPdf(buildReceiptHtml(fullSale, settings, products), `${fullSale.sale_number}.pdf`, 'receipt');
     } finally {
       setPdfExporting(false);
     }

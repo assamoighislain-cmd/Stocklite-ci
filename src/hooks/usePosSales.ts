@@ -1,11 +1,12 @@
 import { useState, useCallback, useEffect } from 'react';
 import { supabase, ensureValidSession } from '../lib/supabase';
 import { isAppOnline } from '../lib/offlineMode';
-import type { PosSale, PosSaleItem, PosPayment, PaymentMethod, Customer } from '../types';
+import type { PosSale, PosSaleItem, PosPayment, PaymentMethod, Customer, Commercial } from '../types';
 import { translateError } from '../lib/translateError';
 import {
   queueSale, getQueuedSales, getQueuedSalesForTenant, removeQueuedSale,
   decrementCachedStock, restoreCachedStock, cacheSales, getCachedSales, cacheSaleLocally,
+  getCachedCustomers, getCachedCommerciaux,
   OFFLINE_QUEUE_EVENT, broadcastTabSync, type QueuedSale,
 } from '../lib/offlineDb';
 import { syncPendingSales } from '../lib/syncManager';
@@ -72,10 +73,16 @@ export function usePosSales(locationId?: string | null, tenantId?: string | null
       const saleRows = (rows ?? []) as PosSale[];
 
       const customerIds = [...new Set(saleRows.map(s => s.customer_id).filter(Boolean) as string[])];
+      const commercialIds = [...new Set(saleRows.map(s => s.commercial_id).filter(Boolean) as string[])];
       const custMap = new Map<string, Customer>();
-      if (customerIds.length) {
-        const { data: custs } = await supabase.from('customers').select('*').in('id', customerIds);
-        for (const c of (custs ?? []) as Customer[]) custMap.set(c.id, c);
+      const commMap = new Map<string, Commercial>();
+      if (customerIds.length || commercialIds.length) {
+        const [custsRes, commsRes] = await Promise.all([
+          customerIds.length ? supabase.from('customers').select('*').in('id', customerIds) : Promise.resolve({ data: [] }),
+          commercialIds.length ? supabase.from('commerciaux').select('*').in('id', commercialIds) : Promise.resolve({ data: [] }),
+        ]);
+        for (const c of (custsRes.data ?? []) as Customer[]) custMap.set(c.id, c);
+        for (const c of (commsRes.data ?? []) as Commercial[]) commMap.set(c.id, c);
       }
 
       const saleIds = saleRows.map(s => s.id);
@@ -99,6 +106,7 @@ export function usePosSales(locationId?: string | null, tenantId?: string | null
       const enriched = saleRows.map(s => ({
         ...s,
         customer: s.customer_id ? custMap.get(s.customer_id) : undefined,
+        commercial: s.commercial_id ? commMap.get(s.commercial_id) : undefined,
         items: itemsMap.get(s.id) ?? [],
         payments: payMap.get(s.id) ?? [],
       }));
@@ -166,8 +174,21 @@ export function usePosSales(locationId?: string | null, tenantId?: string | null
         amount: t.amount, reference: t.reference, created_at: now, updated_at: now,
       }));
 
+      const [cachedCusts, cachedComms] = await Promise.all([
+        getCachedCustomers<Customer>().catch(() => [] as Customer[]),
+        getCachedCommerciaux<Commercial>().catch(() => [] as Commercial[]),
+      ]);
+      const customer = input.customer_id
+        ? (cachedCusts.find(c => c.id === input.customer_id) ?? sales.find(s => s.customer_id === input.customer_id)?.customer)
+        : undefined;
+      const commercial = input.commercial_id
+        ? (cachedComms.find(c => c.id === input.commercial_id) ?? sales.find(s => s.commercial_id === input.commercial_id)?.commercial)
+        : undefined;
+
       const localSale = {
         id: saleId, sale_number: saleNumber, customer_id: input.customer_id,
+        commercial_id: input.commercial_id,
+        customer, commercial,
         user_id: null, caisse_id: input.caisse_id ?? null, location_id: effectiveLocationId,
         subtotal, discount_pct: input.discount_pct, discount_amount,
         tax_rate: input.tax_rate, tax_amount, total, notes: input.notes,
@@ -265,10 +286,23 @@ export function usePosSales(locationId?: string | null, tenantId?: string | null
       });
     }
 
+    const [cachedCusts, cachedComms] = await Promise.all([
+      getCachedCustomers<Customer>().catch(() => [] as Customer[]),
+      getCachedCommerciaux<Commercial>().catch(() => [] as Commercial[]),
+    ]);
+    const customer = input.customer_id
+      ? (cachedCusts.find(c => c.id === input.customer_id) ?? sales.find(s => s.customer_id === input.customer_id)?.customer)
+      : undefined;
+    const commercial = input.commercial_id
+      ? (cachedComms.find(c => c.id === input.commercial_id) ?? sales.find(s => s.commercial_id === input.commercial_id)?.commercial)
+      : undefined;
+
     broadcastTabSync({ type: 'data-mutated', domains: ['posSales', 'products', 'movements'], timestamp: Date.now() });
     await fetchSales();
     return {
       id: saleId, sale_number: saleNumber, customer_id: input.customer_id,
+      commercial_id: input.commercial_id,
+      customer, commercial,
       user_id: userId, caisse_id: input.caisse_id ?? null, location_id: effectiveLocationId,
       subtotal, discount_pct: input.discount_pct, discount_amount,
       tax_rate: input.tax_rate, tax_amount, total, notes: input.notes,
@@ -379,16 +413,20 @@ export function usePosSales(locationId?: string | null, tenantId?: string | null
       const { data: row, error } = await supabase.from('pos_sales').select('*').eq('id', saleId).maybeSingle();
       if (error || !row) return localMatch;
       const saleRow = row as PosSale;
-      const [itemsRes, paysRes, custRes] = await Promise.all([
+      const [itemsRes, paysRes, custRes, commRes] = await Promise.all([
         supabase.from('pos_sale_items').select('*').eq('sale_id', saleId),
         supabase.from('pos_payments').select('*').eq('sale_id', saleId),
         saleRow.customer_id
           ? supabase.from('customers').select('*').eq('id', saleRow.customer_id).maybeSingle()
           : Promise.resolve({ data: null }),
+        saleRow.commercial_id
+          ? supabase.from('commerciaux').select('*').eq('id', saleRow.commercial_id).maybeSingle()
+          : Promise.resolve({ data: null }),
       ]);
       return {
         ...saleRow,
         customer: (custRes.data as Customer | null) ?? undefined,
+        commercial: (commRes.data as Commercial | null) ?? undefined,
         items: (itemsRes.data ?? []) as PosSaleItem[],
         payments: (paysRes.data ?? []) as PosPayment[],
       };
@@ -442,17 +480,21 @@ export function usePosSales(locationId?: string | null, tenantId?: string | null
         }
         if (!row) return null;
 
-        const [itemsRes, paysRes, custRes] = await Promise.all([
+        const [itemsRes, paysRes, custRes, commRes] = await Promise.all([
           supabase.from('pos_sale_items').select('*').eq('sale_id', row.id),
           supabase.from('pos_payments').select('*').eq('sale_id', row.id),
           row.customer_id
             ? supabase.from('customers').select('*').eq('id', row.customer_id).maybeSingle()
+            : Promise.resolve({ data: null }),
+          row.commercial_id
+            ? supabase.from('commerciaux').select('*').eq('id', row.commercial_id).maybeSingle()
             : Promise.resolve({ data: null }),
         ]);
 
         const enriched: PosSale = {
           ...row,
           customer: (custRes.data as Customer | null) ?? undefined,
+          commercial: (commRes.data as Commercial | null) ?? undefined,
           items: (itemsRes.data ?? []) as PosSaleItem[],
           payments: (paysRes.data ?? []) as PosPayment[],
         };

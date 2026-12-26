@@ -164,13 +164,23 @@ export function OrdersPage({
     }
   }
 
-  const filtered = orders.filter(o => {
-    const matchStatus = statusFilter === 'all' || o.status === statusFilter;
-    const matchQuery =
-      o.order_number.toLowerCase().includes(query.toLowerCase()) ||
-      (o.customer?.name ?? '').toLowerCase().includes(query.toLowerCase());
-    return matchStatus && matchQuery;
-  });
+  const filtered = orders
+    .filter(o => {
+      const matchStatus = statusFilter === 'all' || o.status === statusFilter;
+      const matchQuery =
+        o.order_number.toLowerCase().includes(query.toLowerCase()) ||
+        (o.customer?.name ?? '').toLowerCase().includes(query.toLowerCase());
+      return matchStatus && matchQuery;
+    })
+    .sort((a, b) => {
+      const tA = new Date(a.created_at || a.date || 0).getTime() || 0;
+      const tB = new Date(b.created_at || b.date || 0).getTime() || 0;
+      if (tB !== tA) return tB - tA;
+      const dA = new Date(a.date || 0).getTime() || 0;
+      const dB = new Date(b.date || 0).getTime() || 0;
+      if (dB !== dA) return dB - dA;
+      return (b.order_number ?? '').localeCompare(a.order_number ?? '');
+    });
 
   const totalFiltered = filtered.reduce((s, o) => s + o.total, 0);
   const dispatchOrder = dispatchOrderId ? orders.find(o => o.id === dispatchOrderId) ?? null : null;

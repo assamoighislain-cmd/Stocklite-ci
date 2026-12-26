@@ -296,10 +296,12 @@ export interface PosSale {
   id: string;
   sale_number: string;
   customer_id: string | null;
+  commercial_id?: string | null;
   user_id: string | null;
   caisse_id: string | null;
   location_id?: string | null;
   customer?: Customer;
+  commercial?: Commercial;
   vendor?: { full_name: string; email: string } | null;
   subtotal: number;
   discount_pct: number;

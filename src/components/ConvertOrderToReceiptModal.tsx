@@ -242,6 +242,7 @@ export function buildOrderCashReceiptHtml(
     ${orderNumber ? `<div class="ticket-meta">Commande : ${esc(orderNumber)}</div>` : ''}
     <div class="ticket-meta">${esc(dateStr)}</div>
     ${sale.customer?.name ? `<div class="customer">Client : ${esc(sale.customer.name)}</div>` : ''}
+    ${sale.commercial?.name ? `<div class="customer">Commercial : ${esc(sale.commercial.name)}</div>` : ''}
     ${statusBannerHtml}
 
     <hr class="sep" />
@@ -338,6 +339,7 @@ export async function printOrderCashReceipt80mm(
     orderNumber: orderNumber ?? null,
     dateStr,
     customerName: sale.customer?.name ?? null,
+    commercialName: sale.commercial?.name ?? null,
     statusBanner:
       status === 'non_regle'
         ? 'NON REGLE - A PAYER'
@@ -1421,9 +1423,14 @@ export function ConvertOrderToReceiptModal({
         setError('Impossible de créer le reçu de caisse pour cette commande.');
         return;
       }
-      setCreatedSale(sale);
+      const enrichedSale: PosSale = {
+        ...sale,
+        customer: sale.customer ?? order.customer,
+        commercial: sale.commercial ?? order.commercial,
+      };
+      setCreatedSale(enrichedSale);
       if (autoPrint) {
-        await printOrderCashReceipt80mm(sale, settings, products, order.order_number);
+        await printOrderCashReceipt80mm(enrichedSale, settings, products, order.order_number);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erreur lors de la conversion en reçu de caisse.');
@@ -1489,7 +1496,11 @@ export function ConvertOrderToReceiptModal({
 
         {createdSale ? (
           <ReceiptManageBody
-            sale={createdSale}
+            sale={{
+              ...createdSale,
+              customer: createdSale.customer ?? order.customer,
+              commercial: createdSale.commercial ?? order.commercial,
+            }}
             orderNumber={order.order_number}
             settings={settings}
             products={products}

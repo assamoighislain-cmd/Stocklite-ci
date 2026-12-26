@@ -928,6 +928,7 @@ export interface EscPosCashReceiptPayload {
   orderNumber?: string | null;
   dateStr: string;
   customerName?: string | null;
+  commercialName?: string | null;
   statusBanner?: string | null;
   currency: string;
   items: {
@@ -1005,6 +1006,9 @@ export function buildEscPos80mmCashReceiptBase64(payload: EscPosCashReceiptPaylo
     pushCmd(0x1b, 0x45, 0x01);
     pushLine(`Client : ${payload.customerName}`);
     pushCmd(0x1b, 0x45, 0x00);
+  }
+  if (payload.commercialName) {
+    pushLine(`Commercial : ${payload.commercialName}`);
   }
   if (payload.statusBanner) {
     pushCmd(0x1b, 0x45, 0x01);
