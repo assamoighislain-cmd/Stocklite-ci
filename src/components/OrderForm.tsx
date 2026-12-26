@@ -248,12 +248,10 @@ export function OrderForm({
     setCart(prev => {
       const existingUnprinted = prev.find(l => !l.printed_at && l.product_id === product.id);
       if (existingUnprinted) {
-        return prev.map(l =>
-          l.key === existingUnprinted.key ? { ...l, quantity: l.quantity + 1 } : l,
-        );
+        const updated: CartLine = { ...existingUnprinted, quantity: existingUnprinted.quantity + 1 };
+        return [updated, ...prev.filter(l => l.key !== existingUnprinted.key)];
       }
       return [
-        ...prev,
         {
           key: uid(),
           product_id: product.id,
@@ -262,6 +260,7 @@ export function OrderForm({
           unit_price: product.price,
           printed_at: null,
         },
+        ...prev,
       ];
     });
   }
@@ -272,12 +271,10 @@ export function OrderForm({
         l => !l.printed_at && l.product_id === line.product_id && l.description === line.description,
       );
       if (existingUnprinted) {
-        return prev.map(l =>
-          l.key === existingUnprinted.key ? { ...l, quantity: l.quantity + 1 } : l,
-        );
+        const updated: CartLine = { ...existingUnprinted, quantity: existingUnprinted.quantity + 1 };
+        return [updated, ...prev.filter(l => l.key !== existingUnprinted.key)];
       }
       return [
-        ...prev,
         {
           key: uid(),
           product_id: line.product_id,
@@ -286,6 +283,7 @@ export function OrderForm({
           unit_price: line.unit_price,
           printed_at: null,
         },
+        ...prev,
       ];
     });
   }
