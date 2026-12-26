@@ -423,7 +423,7 @@ export async function dispatchKitchenTicketToPrinter(
           }
         : ctx.bridgeAvailable === false
           ? { ok: false, printUrl: '', printers: [] as string[], defaultPrinter: null as string | null }
-          : await probeLocalBridge(config.bridgeUrl, 1500);
+          : await probeLocalBridge(config.bridgeUrl, 500);
 
     if (bridgeInfo.ok) {
       const resolvedBridgePrinter =
@@ -484,7 +484,12 @@ export async function dispatchKitchenTicketToPrinter(
     }
 
     // 2. QZ Tray direct silent routing to the respective OS printer (80mm)
-    const qzReady = ctx.qzAvailable === true ? true : await connectQzTray(3000);
+    const qzReady =
+      ctx.qzAvailable === true
+        ? true
+        : ctx.qzAvailable === false
+          ? false
+          : await connectQzTray(800);
     if (qzReady) {
       const osPrinters =
         ctx.osPrinters && ctx.osPrinters.length > 0 ? ctx.osPrinters : await listOsPrinters();
@@ -582,7 +587,7 @@ export async function dispatchAllKitchenTickets(
       bridgeAvailable = true;
       bridgePrintUrl = callbacks.ctx.bridgePrintUrl;
     } else if (callbacks.ctx?.bridgeAvailable !== false) {
-      const probed = await probeLocalBridge(config.bridgeUrl, 1500);
+      const probed = await probeLocalBridge(config.bridgeUrl, 500);
       if (probed.ok) {
         bridgeAvailable = true;
         bridgePrintUrl = probed.printUrl;
@@ -598,7 +603,9 @@ export async function dispatchAllKitchenTickets(
       ? false
       : callbacks.ctx?.qzAvailable === true
         ? true
-        : await connectQzTray(3000);
+        : callbacks.ctx?.qzAvailable === false
+          ? false
+          : await connectQzTray(800);
 
   if (qzAvailable) {
     if (osPrinters.length === 0) {

@@ -154,8 +154,29 @@ export function isQzConnected(): boolean {
  * calls never fail with "The current connection attempt has not returned yet".
  * Resolves to `true` if connected, `false` otherwise (never throws).
  */
-export async function connectQzTray(timeoutMs = 4000): Promise<boolean> {
-  if (isQzConnected()) return true;
+const QZ_FAIL_CACHE_MS = 10_000;
+const BRIDGE_FAIL_CACHE_MS = 10_000;
+let qzLastFailAt = 0;
+const bridgeLastFailByUrl = new Map<string, number>();
+
+/** Clears cached negative probe results so the next check retries immediately. */
+export function resetDirectPrintProbeCache(): void {
+  qzLastFailAt = 0;
+  bridgeLastFailByUrl.clear();
+}
+
+export async function connectQzTray(
+  timeoutMs = 4000,
+  options?: { force?: boolean },
+): Promise<boolean> {
+  if (isQzConnected()) {
+    qzLastFailAt = 0;
+    return true;
+  }
+
+  if (!options?.force && qzLastFailAt > 0 && Date.now() - qzLastFailAt < QZ_FAIL_CACHE_MS) {
+    return false;
+  }
 
   ensureQzSecurity();
 
@@ -179,9 +200,17 @@ export async function connectQzTray(timeoutMs = 4000): Promise<boolean> {
         window.setTimeout(() => resolve(isQzConnected()), timeoutMs),
       ),
     ]);
-    return result || isQzConnected();
+    const connected = result || isQzConnected();
+    if (connected) {
+      qzLastFailAt = 0;
+    } else {
+      qzLastFailAt = Date.now();
+    }
+    return connected;
   } catch {
-    return isQzConnected();
+    const connected = isQzConnected();
+    if (!connected) qzLastFailAt = Date.now();
+    return connected;
   }
 }
 
@@ -256,8 +285,14 @@ function resolveBridgeEndpoints(configuredUrl?: string): { baseUrl: string; prin
 export async function probeLocalBridge(
   configuredUrl?: string,
   timeoutMs = 1800,
+  options?: { force?: boolean },
 ): Promise<LocalBridgeProbeResult> {
   const { baseUrl, printUrl } = resolveBridgeEndpoints(configuredUrl);
+  const lastFail = bridgeLastFailByUrl.get(baseUrl) ?? 0;
+  if (!options?.force && lastFail > 0 && Date.now() - lastFail < BRIDGE_FAIL_CACHE_MS) {
+    return { ok: false, baseUrl, printUrl, printers: [], defaultPrinter: null, version: null };
+  }
+
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -266,6 +301,7 @@ export async function probeLocalBridge(
       signal: controller.signal,
     });
     if (!res.ok) {
+      bridgeLastFailByUrl.set(baseUrl, Date.now());
       return { ok: false, baseUrl, printUrl, printers: [], defaultPrinter: null, version: null };
     }
     const data = (await res.json()) as {
@@ -293,11 +329,15 @@ export async function probeLocalBridge(
       version,
     };
     if (ok) {
+      bridgeLastFailByUrl.delete(baseUrl);
       markLocalBridgeInstalled();
       emitBridgeStatus(result);
+    } else {
+      bridgeLastFailByUrl.set(baseUrl, Date.now());
     }
     return result;
   } catch {
+    bridgeLastFailByUrl.set(baseUrl, Date.now());
     return { ok: false, baseUrl, printUrl, printers: [], defaultPrinter: null, version: null };
   } finally {
     window.clearTimeout(timer);
@@ -316,7 +356,7 @@ export async function wakeAndProbeLocalBridge(
   const maxWaitMs = options?.maxWaitMs ?? 8000;
   const intervalMs = options?.intervalMs ?? 800;
 
-  const initial = await probeLocalBridge(targetUrl, 1200);
+  const initial = await probeLocalBridge(targetUrl, 1200, { force: true });
   if (initial.ok) return initial;
 
   launchLocalPrintBridgeProtocol();
@@ -325,7 +365,7 @@ export async function wakeAndProbeLocalBridge(
 
   while (Date.now() < deadline) {
     await new Promise(resolve => window.setTimeout(resolve, intervalMs));
-    last = await probeLocalBridge(targetUrl, 1200);
+    last = await probeLocalBridge(targetUrl, 1200, { force: true });
     if (last.ok) return last;
   }
 
@@ -860,7 +900,7 @@ export async function printTestTicket80mm(osPrinterName: string, config: DirectP
   });
   const html = `<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8"><style>@page{size:80mm 120mm;margin:0}body{width:80mm;margin:0;padding:3mm;font-family:'Courier New',monospace;font-size:13px;color:#000;background:#fff;text-align:center}.box{border:2px solid #000;padding:6px;font-weight:900;font-size:16px;text-transform:uppercase}</style></head><body><div class="box">${osPrinterName.replace(/[<>&"]/g, '')}</div><p style="margin-top:8px;font-weight:700">TEST IMPRESSION DIRECTE 80MM</p><p>${nowStr}</p></body></html>`;
 
-  const bridge = await probeLocalBridge(config.bridgeUrl, 1500);
+  const bridge = await probeLocalBridge(config.bridgeUrl, 1500, { force: true });
   if (bridge.ok || config.bridgeUrl) {
     await printViaLocalBridge(bridge.ok ? bridge.printUrl : config.bridgeUrl, osPrinterName, {
       format: config.format,
@@ -1053,7 +1093,7 @@ export async function tryPrintCashReceiptDirect80mm(options: {
 }): Promise<boolean> {
   const config = getDirectPrintConfig();
 
-  const bridge = await probeLocalBridge(config.bridgeUrl, 1500);
+  const bridge = await probeLocalBridge(config.bridgeUrl, 450);
   if (bridge.ok) {
     const target =
       resolveTargetOsPrinter('__default', 'CAISSE', bridge.printers, config, bridge.defaultPrinter) ??
@@ -1081,7 +1121,7 @@ export async function tryPrintCashReceiptDirect80mm(options: {
     return true;
   }
 
-  const qzReady = isQzConnected() || (await connectQzTray(2500));
+  const qzReady = isQzConnected() || (await connectQzTray(700));
   if (!qzReady) return false;
 
   const osPrinters = await listOsPrinters();

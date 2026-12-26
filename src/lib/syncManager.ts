@@ -384,23 +384,104 @@ async function replayInvoice(p: CreateInvoiceInput & { _id: string; _number: str
   }
 }
 
-async function replayOrder(p: CreateOrderInput & { _id: string; _number: string; _location_id?: string | null }, now: string) {
+async function replayOrder(
+  p: Omit<CreateOrderInput, 'items'> & {
+    _id: string;
+    _number: string;
+    _location_id?: string | null;
+    _isUpdate?: boolean;
+    _status?: string;
+    items: (CreateOrderInput['items'][number] & { printed_at?: string | null })[];
+  },
+  now: string,
+) {
   const { data: existing } = await supabase.from('orders').select('id').eq('id', p._id).maybeSingle();
-  if (existing) return;
-
   const subtotal = Math.round(p.items.reduce((s, i) => s + i.quantity * i.unit_price, 0) * 100) / 100;
   const tax_amount = Math.round(subtotal * (p.tax_rate / 100) * 100) / 100;
   const total = Math.round((subtotal + tax_amount) * 100) / 100;
   const locId = p._location_id ?? null;
+
+  if (existing) {
+    if (!p._isUpdate) return;
+    const { error: updErr } = await supabase.from('orders').update({
+      customer_id: p.customer_id,
+      commercial_id: p.commercial_id,
+      date: p.date,
+      ...(p._status ? { status: p._status } : {}),
+      tax_rate: p.tax_rate,
+      subtotal,
+      tax_amount,
+      total,
+      notes: p.notes,
+      contact_name: p.contact_name ?? null,
+      contact_email: p.contact_email ?? null,
+      contact_phone: p.contact_phone ?? null,
+      updated_at: now,
+    }).eq('id', p._id);
+    if (updErr) throw new Error(updErr.message);
+
+    if (Array.isArray(p.items)) {
+      const { data: existingItems } = await supabase.from('order_items').select('id').eq('order_id', p._id);
+      const existingIds = new Set((existingItems ?? []).map(e => (e as { id: string }).id));
+      const inputIds = new Set(p.items.map(i => i.id).filter(Boolean) as string[]);
+
+      for (const ex of existingItems ?? []) {
+        const exId = (ex as { id: string }).id;
+        if (!inputIds.has(exId)) {
+          await supabase.from('order_items').delete().eq('id', exId);
+        }
+      }
+
+      for (const i of p.items) {
+        if (i.id && existingIds.has(i.id)) {
+          await supabase.from('order_items').update({
+            product_id: i.product_id || null,
+            description: i.description,
+            quantity: i.quantity,
+            unit_price: i.unit_price,
+            sort_order: i.sort_order,
+            ...(i.printed_at !== undefined ? { printed_at: i.printed_at } : {}),
+            updated_at: now,
+          }).eq('id', i.id);
+        } else {
+          await supabase.from('order_items').insert({
+            id: i.id ?? crypto.randomUUID(),
+            order_id: p._id,
+            product_id: i.product_id || null,
+            description: i.description,
+            quantity: i.quantity,
+            unit_price: i.unit_price,
+            sort_order: i.sort_order,
+            printed_at: i.printed_at ?? null,
+            created_at: now,
+            updated_at: now,
+          });
+        }
+      }
+    }
+    return;
+  }
+
   const { error } = await supabase.from('orders').insert({
     id: p._id, order_number: p._number, customer_id: p.customer_id, commercial_id: p.commercial_id,
-    location_id: locId, date: p.date, status: 'brouillon', tax_rate: p.tax_rate,
+    location_id: locId, date: p.date, status: p._status ?? 'brouillon', tax_rate: p.tax_rate,
     subtotal, tax_amount, total, notes: p.notes,
     contact_name: p.contact_name ?? null, contact_email: p.contact_email ?? null, contact_phone: p.contact_phone ?? null,
     created_by: null, created_at: now, updated_at: now,
   });
   if (error) throw new Error(error.message);
-  const itemRows = p.items.map(i => ({ id: crypto.randomUUID(), order_id: p._id, product_id: i.product_id || null, description: i.description, quantity: i.quantity, unit_price: i.unit_price, sort_order: i.sort_order, created_at: now, updated_at: now }));
+  const itemRows = p.items.map(i => ({
+    id: i.id ?? crypto.randomUUID(),
+    order_id: p._id,
+    product_id: i.product_id || null,
+    description: i.description,
+    quantity: i.quantity,
+    unit_price: i.unit_price,
+    sort_order: i.sort_order,
+    printed_at: i.printed_at ?? null,
+    created_at: now,
+    updated_at: now,
+  }));
   if (itemRows.length) await supabase.from('order_items').insert(itemRows);
 }
 

@@ -31,6 +31,7 @@ import {
   listOsPrinters,
   printTestTicket80mm,
   probeLocalBridge,
+  resetDirectPrintProbeCache,
   resolveTargetOsPrinter,
   saveDirectPrintConfig,
   type DirectPrintConfig,
@@ -109,11 +110,16 @@ export function KitchenDispatchModal({
   const [testingPrinter, setTestingPrinter] = useState<string | null>(null);
   const [testNotice, setTestNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
-  const probePrinters = useCallback(async (timeoutMs = 3500, customBridgeUrl?: string) => {
+  const hasProbedRef = useRef(false);
+
+  const probePrinters = useCallback(async (timeoutMs = 750, customBridgeUrl?: string, force = false) => {
     setProbingQz(true);
     try {
+      if (force) {
+        resetDirectPrintProbeCache();
+      }
       const cfgUrl = customBridgeUrl ?? getDirectPrintConfig().bridgeUrl;
-      const bridge = await probeLocalBridge(cfgUrl, Math.min(2000, timeoutMs));
+      const bridge = await probeLocalBridge(cfgUrl, force ? Math.min(2000, timeoutMs) : Math.min(500, timeoutMs), { force });
       if (bridge.ok) {
         setBridgeConnected(true);
         setBridgePrintUrl(bridge.printUrl);
@@ -132,7 +138,7 @@ export function KitchenDispatchModal({
       setBridgeConnected(false);
       setBridgePrintUrl(null);
 
-      const qzOk = await connectQzTray(timeoutMs);
+      const qzOk = await connectQzTray(force ? timeoutMs : Math.min(700, timeoutMs), { force });
       setQzConnected(qzOk);
       if (qzOk) {
         const printers = await listOsPrinters();
@@ -157,6 +163,7 @@ export function KitchenDispatchModal({
         defPrinter: null as string | null,
       };
     } finally {
+      hasProbedRef.current = true;
       setProbingQz(false);
     }
   }, []);
@@ -177,7 +184,7 @@ export function KitchenDispatchModal({
   }, []);
 
   useEffect(() => {
-    void probePrinters(3500);
+    void probePrinters(750);
   }, [probePrinters]);
 
   const allItems = order.items ?? [];
@@ -211,6 +218,7 @@ export function KitchenDispatchModal({
   const hasLivePrinters = (bridgeConnected || qzConnected) && osPrinters.length > 0;
 
   function updateDirectConfig(updater: (prev: DirectPrintConfig) => DirectPrintConfig) {
+    resetDirectPrintProbeCache();
     setDirectConfig(prev => saveDirectPrintConfig(updater(prev)));
   }
 
@@ -252,8 +260,8 @@ export function KitchenDispatchModal({
       let liveQz = qzConnected;
       let livePrinters = osPrinters;
       let liveDefault = osDefaultPrinter;
-      if (!forceBrowser && !liveBridge && !liveQz) {
-        const probed = await probePrinters(3000);
+      if (!forceBrowser && !liveBridge && !liveQz && !hasProbedRef.current) {
+        const probed = await probePrinters(750);
         liveBridge = probed.bridgeOk;
         liveBridgeUrl = probed.bridgeUrl;
         liveQz = probed.qzOk;
@@ -270,7 +278,7 @@ export function KitchenDispatchModal({
           config: directConfig,
           bridgeAvailable: liveBridge ? true : false,
           bridgePrintUrl: liveBridgeUrl,
-          qzAvailable: liveQz ? true : undefined,
+          qzAvailable: liveQz,
           osPrinters: livePrinters.length > 0 ? livePrinters : undefined,
           osDefaultPrinter: liveDefault,
           forceBrowser,
@@ -325,8 +333,8 @@ export function KitchenDispatchModal({
       let liveQz = qzConnected;
       let livePrinters = osPrinters;
       let liveDefault = osDefaultPrinter;
-      if (!liveBridge && !liveQz) {
-        const probed = await probePrinters(3000);
+      if (!liveBridge && !liveQz && !hasProbedRef.current) {
+        const probed = await probePrinters(750);
         liveBridge = probed.bridgeOk;
         liveBridgeUrl = probed.bridgeUrl;
         liveQz = probed.qzOk;
@@ -339,7 +347,7 @@ export function KitchenDispatchModal({
           config: directConfig,
           bridgeAvailable: liveBridge ? true : false,
           bridgePrintUrl: liveBridgeUrl,
-          qzAvailable: liveQz ? true : undefined,
+          qzAvailable: liveQz,
           osPrinters: livePrinters.length > 0 ? livePrinters : undefined,
           osDefaultPrinter: liveDefault,
         },
@@ -474,7 +482,7 @@ export function KitchenDispatchModal({
                 <button
                   type="button"
                   disabled={probingQz}
-                  onClick={() => void probePrinters(2500)}
+                  onClick={() => void probePrinters(2500, undefined, true)}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 transition disabled:opacity-50"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${probingQz ? 'animate-spin' : ''}`} />
@@ -737,7 +745,7 @@ export function KitchenDispatchModal({
                 </button>
                 <button
                   type="button"
-                  onClick={() => void probePrinters(3500)}
+                  onClick={() => void probePrinters(2500, undefined, true)}
                   className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 transition"
                 >
                   <RefreshCw className="h-3 w-3" />

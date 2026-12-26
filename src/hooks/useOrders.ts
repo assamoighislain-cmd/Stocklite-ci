@@ -8,6 +8,7 @@ import {
   cacheOrders, getCachedOrders, cacheOrderLocally,
   queueOp, broadcastTabSync, type QueuedOp,
 } from '../lib/offlineDb';
+import { isAppOnline } from '../lib/offlineMode';
 
 export interface LineItemInput {
   id?: string;
@@ -42,7 +43,7 @@ export function useOrders(locationId?: string | null, tenantId?: string | null) 
   const [loading, setLoading] = useState(true);
 
   const fetchAll = useCallback(async () => {
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    if (!isAppOnline()) {
       const cached = await getCachedOrders<Order>();
       const filtered = locationId ? cached.filter(o => !o.location_id || o.location_id === locationId) : cached;
       setOrders(filtered);
@@ -105,7 +106,7 @@ export function useOrders(locationId?: string | null, tenantId?: string | null) 
   useEffect(() => { void fetchAll(); }, [fetchAll]);
 
   async function fetchOne(id: string): Promise<Order | null> {
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    if (!isAppOnline()) {
       const localMatch = orders.find(o => o.id === id);
       if (localMatch) return localMatch;
       const cached = await getCachedOrders<Order>();
@@ -181,7 +182,7 @@ export function useOrders(locationId?: string | null, tenantId?: string | null) 
       return localOrder;
     };
 
-    if (!navigator.onLine) {
+    if (!isAppOnline()) {
       return enqueueOfflineOrder();
     }
 
@@ -241,6 +242,109 @@ export function useOrders(locationId?: string | null, tenantId?: string | null) 
     if (input.contact_email !== undefined) patch.contact_email = input.contact_email;
     if (input.contact_phone !== undefined) patch.contact_phone = input.contact_phone;
 
+    const enqueueOfflineUpdate = async (): Promise<Order | null> => {
+      let base = orders.find(o => o.id === id) ?? null;
+      if (!base) {
+        const cached = await getCachedOrders<Order>();
+        base = cached.find(o => o.id === id) ?? null;
+      }
+      if (!base) return null;
+
+      const existingById = new Map((base.items ?? []).map(it => [it.id, it]));
+      const nextTaxRate = input.tax_rate ?? base.tax_rate ?? 0;
+      const nextItems: OrderItem[] = input.items !== undefined
+        ? input.items.map(i => {
+            const itemId = i.id || crypto.randomUUID();
+            const prev = i.id ? existingById.get(i.id) : undefined;
+            return {
+              id: itemId,
+              order_id: id,
+              product_id: i.product_id || null,
+              description: i.description,
+              quantity: i.quantity,
+              unit_price: i.unit_price,
+              total: Math.round(i.quantity * i.unit_price * 100) / 100,
+              sort_order: i.sort_order,
+              printed_at: prev?.printed_at ?? null,
+            } as OrderItem;
+          })
+        : (base.items ?? []);
+
+      const totals = input.items !== undefined || input.tax_rate !== undefined
+        ? calcTotals(
+            nextItems.map(it => ({
+              id: it.id,
+              product_id: it.product_id,
+              description: it.description,
+              quantity: Number(it.quantity),
+              unit_price: Number(it.unit_price),
+              sort_order: it.sort_order,
+            })),
+            nextTaxRate,
+          )
+        : { subtotal: base.subtotal, tax_amount: base.tax_amount, total: base.total };
+
+      const updatedOrder: Order = {
+        ...base,
+        customer_id: input.customer_id ?? base.customer_id,
+        commercial_id: input.commercial_id !== undefined ? input.commercial_id : base.commercial_id,
+        date: input.date ?? base.date,
+        status: input.status ?? base.status,
+        notes: input.notes ?? base.notes,
+        contact_name: input.contact_name !== undefined ? input.contact_name : base.contact_name,
+        contact_email: input.contact_email !== undefined ? input.contact_email : base.contact_email,
+        contact_phone: input.contact_phone !== undefined ? input.contact_phone : base.contact_phone,
+        tax_rate: nextTaxRate,
+        subtotal: totals.subtotal,
+        tax_amount: totals.tax_amount,
+        total: totals.total,
+        items: nextItems,
+        updated_at: now,
+      };
+
+      const queued: QueuedOp = {
+        localId: crypto.randomUUID(),
+        op: 'order',
+        payload: {
+          _id: id,
+          _number: updatedOrder.order_number,
+          _location_id: updatedOrder.location_id ?? locationId ?? null,
+          _isUpdate: true,
+          _status: updatedOrder.status,
+          customer_id: updatedOrder.customer_id,
+          commercial_id: updatedOrder.commercial_id,
+          date: updatedOrder.date,
+          tax_rate: updatedOrder.tax_rate,
+          notes: updatedOrder.notes,
+          contact_name: updatedOrder.contact_name ?? null,
+          contact_email: updatedOrder.contact_email ?? null,
+          contact_phone: updatedOrder.contact_phone ?? null,
+          items: nextItems.map(it => ({
+            id: it.id,
+            product_id: it.product_id,
+            description: it.description,
+            quantity: Number(it.quantity),
+            unit_price: Number(it.unit_price),
+            sort_order: it.sort_order,
+            printed_at: it.printed_at ?? null,
+          })),
+        },
+        createdAt: now,
+        status: 'pending',
+        tenantId: tenantId ?? null,
+        locationId: updatedOrder.location_id ?? locationId ?? null,
+      };
+      await queueOp(queued);
+      setOrders(prev => prev.map(o => (o.id === id ? updatedOrder : o)));
+      await cacheOrderLocally(updatedOrder);
+      broadcastTabSync({ type: 'data-mutated', domains: ['orders'], timestamp: Date.now() });
+      return updatedOrder;
+    };
+
+    if (!isAppOnline()) {
+      return enqueueOfflineUpdate();
+    }
+
     if (input.items !== undefined) {
       const taxRate = input.tax_rate ?? 0;
       const { subtotal, tax_amount, total } = calcTotals(input.items, taxRate);
@@ -286,6 +390,21 @@ export function useOrders(locationId?: string | null, tenantId?: string | null) 
   }
 
   async function removeItem(orderId: string, itemId: string): Promise<Order | null> {
+    if (!isAppOnline()) {
+      const base = orders.find(o => o.id === orderId) ?? (await getCachedOrders<Order>()).find(o => o.id === orderId);
+      if (!base) return null;
+      const remaining = (base.items ?? [])
+        .filter(it => it.id !== itemId)
+        .map((r, idx) => ({
+          id: r.id,
+          product_id: r.product_id,
+          description: r.description,
+          quantity: Number(r.quantity),
+          unit_price: Number(r.unit_price),
+          sort_order: idx,
+        }));
+      return update(orderId, { tax_rate: base.tax_rate, items: remaining });
+    }
     const now = new Date().toISOString();
     const { data: deleted, error: delErr } = await supabase
       .from('order_items')
@@ -332,20 +451,43 @@ export function useOrders(locationId?: string | null, tenantId?: string | null) 
     const now = new Date().toISOString();
     const idSet = new Set(itemIds);
     // Optimistically update local state immediately
+    const affected: Order[] = [];
     setOrders(prev =>
-      prev.map(o => ({
-        ...o,
-        items: (o.items ?? []).map(it => (idSet.has(it.id) ? { ...it, printed_at: now } : it)),
-      })),
+      prev.map(o => {
+        const hasMatch = (o.items ?? []).some(it => idSet.has(it.id));
+        if (!hasMatch) return o;
+        const nextOrder = {
+          ...o,
+          items: (o.items ?? []).map(it => (idSet.has(it.id) ? { ...it, printed_at: now } : it)),
+        };
+        affected.push(nextOrder);
+        return nextOrder;
+      }),
     );
-    if (typeof navigator !== 'undefined' && navigator.onLine) {
+    if (isAppOnline()) {
       await supabase.from('order_items').update({ printed_at: now }).in('id', itemIds);
       broadcastTabSync({ type: 'data-mutated', domains: ['orders'], timestamp: Date.now() });
       await fetchAll();
+    } else {
+      const toCache = affected.length > 0
+        ? affected
+        : (await getCachedOrders<Order>())
+            .filter(o => (o.items ?? []).some(it => idSet.has(it.id)))
+            .map(o => ({
+              ...o,
+              items: (o.items ?? []).map(it => (idSet.has(it.id) ? { ...it, printed_at: now } : it)),
+            }));
+      for (const ord of toCache) {
+        await cacheOrderLocally(ord);
+      }
+      broadcastTabSync({ type: 'data-mutated', domains: ['orders'], timestamp: Date.now() });
     }
   }
 
   async function remove(id: string) {
+    if (!isAppOnline()) {
+      throw new Error('La suppression définitive d’une commande nécessite le mode en ligne.');
+    }
     await supabase.from('order_items').delete().eq('order_id', id);
     const { error } = await supabase.from('orders').delete().eq('id', id);
     if (error) throw new Error(translateError(error.message));
