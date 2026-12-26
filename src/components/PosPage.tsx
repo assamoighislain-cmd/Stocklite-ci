@@ -1,7 +1,7 @@
 import { useState, useMemo, useRef, useEffect } from 'react';
 import {
   Search, Plus, Minus, Trash2, ShoppingCart, X, CheckCircle, Printer,
-  Users, ArrowLeft, Pause, Play, UserCheck, Tag, AlertTriangle, Unlock, FileDown, Receipt, Package, RotateCcw, MapPin, Keyboard, Banknote, ScanLine, Barcode,
+  Users, ArrowLeft, Pause, Play, UserCheck, Tag, AlertTriangle, Unlock, FileDown, Receipt, Package, RotateCcw, MapPin, Keyboard, Banknote, ScanLine, Barcode, Wifi, WifiOff,
 } from 'lucide-react';
 import type { Product, Customer, CompanySettings, PaymentMethod, PosSale, ProductFamily, Commercial, HeldCart, PriceType, SalesLocation } from '../types';
 import type { CaisseWithUser } from '../hooks/useCaisses';
@@ -42,6 +42,10 @@ interface PosPageProps {
   isAdmin?: boolean;
   onDeleteSale?: (saleId: string) => Promise<void>;
   onReturnSaleItems?: (saleId: string, returns: { item_id: string; product_id: string | null; quantity: number }[], reason: string) => Promise<void>;
+  manualOffline?: boolean;
+  isOnline?: boolean;
+  pendingCount?: number;
+  onToggleManualOffline?: () => void;
 }
 
 interface CartLine {
@@ -333,7 +337,7 @@ ${sale.customer ? `<div class="customer">${sale.customer.name}</div>` : ''}
 }
 
 // ── Main POS component ──────────────────────────────────────────
-export function PosPage({ posSales, products, customers, settings, families, commerciaux, heldCarts, priceTypes, locationId, locations = [], onLocationChange, activeCaisseId, caisseOpenedAt, caisseOpeningAmount, openCaisses, onOpenCaisse, onCreateSale, onSettleSale, onHoldCart, onDeleteHeldCart, isAdmin, onDeleteSale, onReturnSaleItems }: PosPageProps) {
+export function PosPage({ posSales, products, customers, settings, families, commerciaux, heldCarts, priceTypes, locationId, locations = [], onLocationChange, activeCaisseId, caisseOpenedAt, caisseOpeningAmount, openCaisses, onOpenCaisse, onCreateSale, onSettleSale, onHoldCart, onDeleteHeldCart, isAdmin, onDeleteSale, onReturnSaleItems, manualOffline = false, isOnline = true, pendingCount = 0, onToggleManualOffline }: PosPageProps) {
   const [, setReturnSaving] = useState(false);
   const [returnSale, setReturnSale] = useState<PosSale | null>(null);
   const [settleSaleTarget, setSettleSaleTarget] = useState<PosSale | null>(null);
@@ -1221,7 +1225,7 @@ export function PosPage({ posSales, products, customers, settings, families, com
     <div>
       {activeCaisseId ? (
         <div className="rounded-xl border border-emerald-200 bg-gradient-to-br from-emerald-50 to-teal-50/60 px-3.5 py-3 shadow-sm">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
               <span className="relative flex h-2.5 w-2.5 shrink-0">
                 <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
@@ -1234,6 +1238,46 @@ export function PosPage({ posSales, products, customers, settings, families, com
                 </p>
               </div>
             </div>
+            {onToggleManualOffline && (
+              <button
+                type="button"
+                onClick={onToggleManualOffline}
+                title={
+                  manualOffline
+                    ? 'Mode hors ligne actif : les ventes sont enregistrées localement pour une impression instantanée. Cliquer pour repasser en ligne et synchroniser.'
+                    : 'Activer le mode hors ligne pour enregistrer les ventes localement et imprimer les reçus instantanément'
+                }
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-bold shadow-xs transition active:scale-95 shrink-0 ${
+                  manualOffline
+                    ? 'border-amber-400 bg-amber-500 text-white hover:bg-amber-600'
+                    : !isOnline
+                      ? 'border-amber-300 bg-amber-100 text-amber-800 hover:bg-amber-200'
+                      : 'border-slate-300 bg-white text-slate-700 hover:border-amber-300 hover:bg-amber-50 hover:text-amber-800'
+                }`}
+              >
+                {manualOffline ? (
+                  <>
+                    <Wifi className="h-3.5 w-3.5 shrink-0" />
+                    <span>Hors ligne actif · Repasser en ligne</span>
+                    {pendingCount > 0 && (
+                      <span className="rounded bg-white/25 px-1.5 py-0.5 text-[10px] font-bold tabular-nums">
+                        {pendingCount}
+                      </span>
+                    )}
+                  </>
+                ) : !isOnline ? (
+                  <>
+                    <WifiOff className="h-3.5 w-3.5 shrink-0" />
+                    <span>Réseau absent · Rester hors ligne</span>
+                  </>
+                ) : (
+                  <>
+                    <WifiOff className="h-3.5 w-3.5 shrink-0" />
+                    <span>Mode hors ligne</span>
+                  </>
+                )}
+              </button>
+            )}
           </div>
           <div className="mt-2.5 flex items-center gap-3 text-[11px]">
             <div className="flex items-center gap-1.5 rounded-md bg-white/70 px-2 py-1">
@@ -1249,7 +1293,7 @@ export function PosPage({ posSales, products, customers, settings, families, com
           </div>
         </div>
       ) : (
-        <div className="flex items-center justify-between rounded-xl border border-amber-200 bg-gradient-to-br from-amber-50 to-orange-50/60 px-3.5 py-3 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-gradient-to-br from-amber-50 to-orange-50/60 px-3.5 py-3 shadow-sm">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-amber-100 shrink-0">
               <AlertTriangle className="h-4 w-4 text-amber-600" />
@@ -1259,12 +1303,33 @@ export function PosPage({ posSales, products, customers, settings, families, com
               <p className="text-[10px] text-amber-600/80 truncate">Ouvrez la caisse pour encaisser</p>
             </div>
           </div>
-          <button
-            onClick={() => { setOpeningAmount('0'); setCaisseNotes(''); setCaisseError(null); setShowCaisse(true); }}
-            className="shrink-0 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-amber-500 transition active:scale-95"
-          >
-            Ouvrir
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {onToggleManualOffline && (
+              <button
+                type="button"
+                onClick={onToggleManualOffline}
+                title={
+                  manualOffline
+                    ? 'Mode hors ligne actif : cliquer pour repasser en ligne et synchroniser.'
+                    : 'Activer le mode hors ligne pour enregistrer et imprimer les reçus instantanément'
+                }
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-bold shadow-xs transition active:scale-95 ${
+                  manualOffline
+                    ? 'border-amber-400 bg-amber-500 text-white hover:bg-amber-600'
+                    : 'border-amber-300 bg-white text-amber-800 hover:bg-amber-100'
+                }`}
+              >
+                {manualOffline ? <Wifi className="h-3.5 w-3.5 shrink-0" /> : <WifiOff className="h-3.5 w-3.5 shrink-0" />}
+                <span>{manualOffline ? 'Repasser en ligne' : 'Mode hors ligne'}</span>
+              </button>
+            )}
+            <button
+              onClick={() => { setOpeningAmount('0'); setCaisseNotes(''); setCaisseError(null); setShowCaisse(true); }}
+              className="shrink-0 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-amber-500 transition active:scale-95"
+            >
+              Ouvrir
+            </button>
+          </div>
         </div>
       )}
     </div>

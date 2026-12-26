@@ -1,5 +1,6 @@
 import { useState, useCallback, useEffect } from 'react';
 import { supabase, ensureValidSession } from '../lib/supabase';
+import { isAppOnline } from '../lib/offlineMode';
 import type { PosSale, PosSaleItem, PosPayment, PaymentMethod, Customer } from '../types';
 import { translateError } from '../lib/translateError';
 import {
@@ -49,7 +50,7 @@ export function usePosSales(locationId?: string | null, tenantId?: string | null
   }, [tenantId]);
 
   const fetchSales = useCallback(async () => {
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    if (!isAppOnline()) {
       const cached = await getCachedSales<PosSale>();
       const filtered = locationId ? cached.filter(s => !s.location_id || s.location_id === locationId) : cached;
       setSales(filtered);
@@ -181,7 +182,7 @@ export function usePosSales(locationId?: string | null, tenantId?: string | null
       return localSale;
     };
 
-    if (!navigator.onLine) {
+    if (!isAppOnline()) {
       return enqueueOfflineSale();
     }
 
@@ -293,7 +294,7 @@ export function usePosSales(locationId?: string | null, tenantId?: string | null
   }
 
   async function returnSaleItems(saleId: string, returns: { item_id: string; product_id: string | null; quantity: number }[], reason: string): Promise<void> {
-    if (!navigator.onLine) throw new Error('Retour impossible hors ligne.');
+    if (!isAppOnline()) throw new Error('Retour impossible hors ligne.');
     const { data: sale } = await supabase.from('pos_sales').select('*').eq('id', saleId).maybeSingle();
     if (!sale) throw new Error('Vente introuvable.');
     const saleLocationId = (sale as { location_id: string }).location_id ?? locationId;
@@ -331,7 +332,7 @@ export function usePosSales(locationId?: string | null, tenantId?: string | null
   }
 
   async function deleteSale(saleId: string): Promise<void> {
-    if (!navigator.onLine) throw new Error('Suppression impossible hors ligne.');
+    if (!isAppOnline()) throw new Error('Suppression impossible hors ligne.');
 
     const { data: sale } = await supabase.from('pos_sales').select('*').eq('id', saleId).maybeSingle();
     if (!sale) throw new Error('Vente introuvable.');
@@ -369,7 +370,7 @@ export function usePosSales(locationId?: string | null, tenantId?: string | null
 
   const fetchSaleById = useCallback(async (saleId: string): Promise<PosSale | null> => {
     const localMatch = sales.find(s => s.id === saleId) ?? null;
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    if (!isAppOnline()) {
       if (localMatch) return localMatch;
       const cached = await getCachedSales<PosSale>();
       return cached.find(s => s.id === saleId) ?? null;
@@ -408,7 +409,7 @@ export function usePosSales(locationId?: string | null, tenantId?: string | null
       const receiptMatch = orderNotes?.match(/POS-[A-Z0-9-]+/i);
       const saleNumberFromNotes = receiptMatch?.[0]?.toUpperCase() ?? null;
 
-      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      if (!isAppOnline()) {
         const cached = await getCachedSales<PosSale>();
         return (
           cached.find(
@@ -519,7 +520,7 @@ export function usePosSales(locationId?: string | null, tenantId?: string | null
       tenantId ??
       null;
 
-    if (typeof navigator !== 'undefined' && navigator.onLine) {
+    if (isAppOnline()) {
       await ensureValidSession();
 
       const buildPayload = (includeUpdatedAt: boolean, includeTenantId: boolean) =>
@@ -560,7 +561,7 @@ export function usePosSales(locationId?: string | null, tenantId?: string | null
     }
 
     let authoritativeSale: PosSale | null = optimisticSale;
-    if (typeof navigator !== 'undefined' && navigator.onLine) {
+    if (isAppOnline()) {
       broadcastTabSync({ type: 'data-mutated', domains: ['posSales'], timestamp: Date.now() });
       const fetched = await fetchSaleById(saleId);
       if (fetched && (fetched.payments?.length ?? 0) > 0) {
@@ -608,7 +609,7 @@ export function usePosSales(locationId?: string | null, tenantId?: string | null
           : s,
       ),
     );
-    if (typeof navigator !== 'undefined' && navigator.onLine) {
+    if (isAppOnline()) {
       await ensureValidSession();
       const firstPaymentId = currentSale?.payments?.[0]?.id;
       const patch: Record<string, unknown> = { method, reference, updated_at: now };

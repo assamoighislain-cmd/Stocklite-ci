@@ -1,5 +1,5 @@
 import { useState, useMemo, useCallback, useEffect } from 'react';
-import { Menu, MapPin, Building2, WifiOff, RefreshCw, Cloud, CheckCircle2, AlertCircle, ShieldAlert } from 'lucide-react';
+import { Menu, MapPin, Building2, Wifi, WifiOff, RefreshCw, Cloud, CheckCircle2, AlertCircle, ShieldAlert } from 'lucide-react';
 import { Sidebar } from './components/Sidebar';
 import { Dashboard } from './components/Dashboard';
 import { InvoicesPage } from './components/InvoicesPage';
@@ -61,7 +61,8 @@ import { useApprovisionnement } from './hooks/useApprovisionnement';
 import { useOrders } from './hooks/useOrders';
 import { useSupplierPayments } from './hooks/useSupplierPayments';
 import { useDeconditioning } from './hooks/useDeconditioning';
-import { useOnlineStatus } from './hooks/useOnlineStatus';
+import { useOnlineStatus, useManualOffline } from './hooks/useOnlineStatus';
+import { setManualOffline, toggleManualOffline } from './lib/offlineMode';
 import { useOfflineQueue } from './hooks/useOfflineQueue';
 import { useRealtimeSync } from './hooks/useRealtimeSync';
 import { usePwaUpdate } from './hooks/usePwaUpdate';
@@ -233,6 +234,7 @@ function AppShell({
     [caisses, activeCaisse],
   );
 
+  const manualOffline = useManualOffline();
   const isOnline = useOnlineStatus();
 
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
@@ -510,7 +512,7 @@ function AppShell({
             onCloseCaisse={async (caisseId, input) => { await closeCaisse(caisseId, input); }}
             onCreateSale={async input => {
               const sale = await createSale(input);
-              refetchProducts();
+              if (isOnline) refetchProducts();
               return sale;
             }}
             onSettleSale={settleSale}
@@ -519,8 +521,12 @@ function AppShell({
             isAdmin={isAdmin}
             onDeleteSale={isAdmin ? async saleId => {
               await deleteSale(saleId);
-              refetchProducts();
+              if (isOnline) refetchProducts();
             } : undefined}
+            manualOffline={manualOffline}
+            isOnline={isOnline}
+            pendingCount={totalPendingCount}
+            onToggleManualOffline={() => { toggleManualOffline(); }}
             {...(isAdmin || isSuperAdmin || isGerant ? {
               onReturnSaleItems: async (saleId: string, returns: { item_id: string; product_id: string | null; quantity: number }[], reason: string) => {
                 await returnSaleItems(saleId, returns, reason);
@@ -1122,6 +1128,8 @@ function AppShell({
         tenantName={effectiveTenantName}
         pendingCount={totalPendingCount}
         errorCount={errorCount}
+        manualOffline={manualOffline}
+        onToggleManualOffline={() => { toggleManualOffline(); }}
       />
 
       <div className="flex flex-1 flex-col min-h-0 overflow-hidden">
@@ -1243,13 +1251,19 @@ function AppShell({
                   {!isOnline ? (
                     <>
                       <WifiOff className="h-4.5 w-4.5 shrink-0 text-amber-600" />
-                      <span className="font-bold">Mode hors ligne</span>
+                      <span className="font-bold">
+                        {manualOffline ? 'Mode hors ligne activé' : 'Mode hors ligne'}
+                      </span>
                       <span className="text-amber-800">
                         {isAuditeurFne
                           ? '— consultation des factures FNE certifiées en cache local'
-                          : totalPendingCount > 0
-                            ? `— ${totalPendingCount} élément(s) enregistré(s) localement, synchronisation automatique dès retour du réseau`
-                            : '— vous pouvez continuer vos ventes et saisies normalement'}
+                          : manualOffline
+                            ? totalPendingCount > 0
+                              ? `— impression rapide · ${totalPendingCount} élément(s) en attente de synchronisation`
+                              : '— ventes enregistrées localement pour une impression instantanée'
+                            : totalPendingCount > 0
+                              ? `— ${totalPendingCount} élément(s) enregistré(s) localement, synchronisation automatique dès retour du réseau`
+                              : '— vous pouvez continuer vos ventes et saisies normalement'}
                       </span>
                     </>
                   ) : errorCount > 0 ? (
@@ -1273,6 +1287,16 @@ function AppShell({
 
                 {!isAuditeurFne && (
                   <div className="flex items-center gap-2">
+                    {manualOffline && (
+                      <button
+                        type="button"
+                        onClick={() => setManualOffline(false)}
+                        className="flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-500 transition"
+                      >
+                        <Wifi className="h-3.5 w-3.5" />
+                        Repasser en ligne
+                      </button>
+                    )}
                     {totalPendingCount > 0 && (
                       <button
                         onClick={() => navigate({ page: 'pending-sales' })}

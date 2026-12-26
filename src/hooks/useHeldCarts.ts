@@ -1,5 +1,6 @@
 import { useState, useCallback, useEffect } from 'react';
 import { supabase } from '../lib/supabase';
+import { isAppOnline } from '../lib/offlineMode';
 import type { HeldCart, HeldCartItem, Commercial, Customer } from '../types';
 import { translateError } from '../lib/translateError';
 import {
@@ -24,7 +25,7 @@ export function useHeldCarts(locationId?: string | null) {
   const [loading, setLoading] = useState(false);
 
   const fetch = useCallback(async () => {
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    if (!isAppOnline()) {
       const cached = await getCachedHeldCarts<HeldCart>();
       const filtered = locationId ? cached.filter(c => !c.location_id || c.location_id === locationId) : cached;
       setHeldCarts(filtered);
@@ -81,7 +82,7 @@ export function useHeldCarts(locationId?: string | null) {
     const now = new Date().toISOString();
     const id = crypto.randomUUID();
 
-    if (!navigator.onLine) {
+    if (!isAppOnline()) {
       await queueOp({ localId: id, op: 'heldCart', createdAt: now, status: 'pending', locationId: input.location_id, payload: { ...input, _id: id, _user_id: null } });
       const localCart = { id, ...input, created_by: null, created_at: now, updated_at: now } as HeldCart;
       setHeldCarts(prev => [localCart, ...prev]);
@@ -105,7 +106,7 @@ export function useHeldCarts(locationId?: string | null) {
   }
 
   async function remove(id: string) {
-    if (!navigator.onLine) {
+    if (!isAppOnline()) {
       setHeldCarts(prev => prev.filter(c => c.id !== id));
       await removeCachedHeldCart(id);
       return;

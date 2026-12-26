@@ -5,7 +5,7 @@ import {
   UserCog, LogOut, Store, ClipboardList, BookOpen, MapPin, UserCheck, Wallet,
   ArrowRightLeft, Tag,
   Gift, Truck, ClipboardCheck, Receipt, Building2, Presentation, Bell, PackageOpen,
-  CloudOff, BarChart3, CreditCard, ShoppingBag, ShieldCheck,
+  CloudOff, BarChart3, CreditCard, ShoppingBag, ShieldCheck, Wifi, WifiOff,
 } from 'lucide-react';
 import type { Route } from '../App';
 import type { UserProfile, SalesLocation } from '../types';
@@ -27,13 +27,15 @@ interface SidebarProps {
   tenantName?: string | null;
   pendingCount?: number;
   errorCount?: number;
+  manualOffline?: boolean;
+  onToggleManualOffline?: () => void;
 }
 
 function isActive(current: Route, target: Route) {
   return current.page === target.page;
 }
 
-function SidebarContent({ route, onNavigate, onClose, lowStockCount, profile, onSignOut, locations, activeLocationId, onLocationChange, tenantName, pendingCount, errorCount }: {
+function SidebarContent({ route, onNavigate, onClose, lowStockCount, profile, onSignOut, locations, activeLocationId, onLocationChange, tenantName, pendingCount, errorCount, manualOffline, onToggleManualOffline }: {
   route: Route;
   onNavigate: (r: Route) => void;
   onClose?: () => void;
@@ -46,6 +48,8 @@ function SidebarContent({ route, onNavigate, onClose, lowStockCount, profile, on
   tenantName?: string | null;
   pendingCount?: number;
   errorCount?: number;
+  manualOffline?: boolean;
+  onToggleManualOffline?: () => void;
 }) {
   function go(r: Route) { onNavigate(r); onClose?.(); }
 
@@ -276,15 +280,39 @@ function SidebarContent({ route, onNavigate, onClose, lowStockCount, profile, on
           <NavBtn route={route} target={{ page: 'tenants' }} icon={Building2} label="Entreprises" go={go} />
         )}
         {(isAdmin || isCaissier || isGerant || isCommercial || isControleur) && (
-          <NavBtn
-            route={route}
-            target={{ page: 'pending-sales' }}
-            icon={CloudOff}
-            label="Synchro hors ligne"
-            go={go}
-            countBadge={pendingCount}
-            countBadgeError={(errorCount ?? 0) > 0}
-          />
+          <>
+            <NavBtn
+              route={route}
+              target={{ page: 'pending-sales' }}
+              icon={CloudOff}
+              label="Synchro hors ligne"
+              go={go}
+              countBadge={pendingCount}
+              countBadgeError={(errorCount ?? 0) > 0}
+            />
+            {onToggleManualOffline && (
+              <button
+                type="button"
+                onClick={onToggleManualOffline}
+                title={
+                  manualOffline
+                    ? 'Cliquer pour repasser en ligne et synchroniser automatiquement'
+                    : 'Passer en mode hors ligne pour imprimer les reçus instantanément'
+                }
+                className={`mt-1 flex w-full items-center gap-3 rounded-xl px-3.5 py-2 text-[13px] font-semibold transition ${
+                  manualOffline
+                    ? 'bg-amber-500/20 text-amber-200 ring-1 ring-inset ring-amber-400/40 hover:bg-amber-500/30'
+                    : 'bg-slate-800/70 text-slate-300 hover:bg-slate-800 hover:text-white'
+                }`}
+              >
+                {manualOffline ? <Wifi className="h-4 w-4 shrink-0 text-amber-300" /> : <WifiOff className="h-4 w-4 shrink-0 text-slate-400" />}
+                <span className="flex-1 text-left truncate">
+                  {manualOffline ? 'Repasser en ligne' : 'Mode hors ligne'}
+                </span>
+                <span className={`h-2 w-2 rounded-full shrink-0 ${manualOffline ? 'bg-amber-400' : 'bg-emerald-400'}`} />
+              </button>
+            )}
+          </>
         )}
       </nav>
 
@@ -428,17 +456,17 @@ function NavBtn({
   );
 }
 
-export function Sidebar({ route, onNavigate, mobileOpen, onCloseMobile, lowStockCount, profile, onSignOut, locations, activeLocationId, onLocationChange, tenantName, pendingCount, errorCount }: SidebarProps) {
+export function Sidebar({ route, onNavigate, mobileOpen, onCloseMobile, lowStockCount, profile, onSignOut, locations, activeLocationId, onLocationChange, tenantName, pendingCount, errorCount, manualOffline, onToggleManualOffline }: SidebarProps) {
   return (
     <>
       <aside className="hidden w-64 shrink-0 flex-col border-r border-slate-700/50 bg-slate-900 lg:flex">
-        <SidebarContent route={route} onNavigate={onNavigate} lowStockCount={lowStockCount} profile={profile} onSignOut={onSignOut} locations={locations} activeLocationId={activeLocationId} onLocationChange={onLocationChange} tenantName={tenantName} pendingCount={pendingCount} errorCount={errorCount} />
+        <SidebarContent route={route} onNavigate={onNavigate} lowStockCount={lowStockCount} profile={profile} onSignOut={onSignOut} locations={locations} activeLocationId={activeLocationId} onLocationChange={onLocationChange} tenantName={tenantName} pendingCount={pendingCount} errorCount={errorCount} manualOffline={manualOffline} onToggleManualOffline={onToggleManualOffline} />
       </aside>
       {mobileOpen && (
         <div className="fixed inset-0 z-40 lg:hidden">
           <div className="absolute inset-0 bg-black/60" onClick={onCloseMobile} />
           <aside className="absolute left-0 top-0 h-full w-64 bg-slate-900 shadow-2xl">
-            <SidebarContent route={route} onNavigate={onNavigate} onClose={onCloseMobile} lowStockCount={lowStockCount} profile={profile} onSignOut={onSignOut} locations={locations} activeLocationId={activeLocationId} onLocationChange={onLocationChange} tenantName={tenantName} pendingCount={pendingCount} errorCount={errorCount} />
+            <SidebarContent route={route} onNavigate={onNavigate} onClose={onCloseMobile} lowStockCount={lowStockCount} profile={profile} onSignOut={onSignOut} locations={locations} activeLocationId={activeLocationId} onLocationChange={onLocationChange} tenantName={tenantName} pendingCount={pendingCount} errorCount={errorCount} manualOffline={manualOffline} onToggleManualOffline={onToggleManualOffline} />
           </aside>
         </div>
       )}

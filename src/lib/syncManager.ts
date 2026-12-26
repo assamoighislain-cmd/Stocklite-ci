@@ -1,4 +1,5 @@
 import { supabase, ensureValidSession } from './supabase';
+import { isAppOnline } from './offlineMode';
 import {
   getQueuedSalesForTenant, updateQueuedSale, removeQueuedSale, type QueuedSale,
   getQueuedCustomersForTenant, updateQueuedCustomer, removeQueuedCustomer, type QueuedCustomer,
@@ -36,7 +37,7 @@ export async function syncAllPendingData(options: {
   tenantId?: string | null;
   onSaleProgress?: (result: SyncResult) => void;
 } = {}): Promise<SyncRunSummary> {
-  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+  if (!isAppOnline()) {
     return { syncedCount: 0, failedCount: 0 };
   }
   if (activeSyncPromise) {

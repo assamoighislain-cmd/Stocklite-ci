@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase, ensureValidSession } from '../lib/supabase';
+import { isAppOnline } from '../lib/offlineMode';
 import type { Product, ProductSupplier } from '../types';
 import { translateError } from '../lib/translateError';
 import { cacheProducts, getCachedProducts, cacheProductLocally, removeCachedProduct, queueOp, broadcastTabSync } from '../lib/offlineDb';
@@ -81,7 +82,7 @@ export function useProducts(locationId?: string | null, tenantId?: string | null
   const fetch = useCallback(async () => {
     const seq = ++fetchSeqRef.current;
 
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    if (!isAppOnline()) {
       const cached = await getCachedProducts<Product>();
       if (seq === fetchSeqRef.current) {
         setProducts(cached);

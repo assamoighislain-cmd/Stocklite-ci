@@ -1,5 +1,6 @@
 import { useState, useCallback, useEffect } from 'react';
 import { supabase } from '../lib/supabase';
+import { isAppOnline } from '../lib/offlineMode';
 import type { Caisse, CaisseStatus } from '../types';
 import { translateError } from '../lib/translateError';
 import {
@@ -17,7 +18,7 @@ export function useCaisses(locationId?: string | null) {
   const [loading, setLoading] = useState(false);
 
   const fetchCaisses = useCallback(async () => {
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    if (!isAppOnline()) {
       const cached = await getCachedCaisses<CaisseWithUser>();
       const filtered = locationId ? cached.filter(c => !c.location_id || c.location_id === locationId) : cached;
       setCaisses(filtered);
@@ -59,7 +60,7 @@ export function useCaisses(locationId?: string | null) {
   }, [locationId]);
 
   const fetchActive = useCallback(async () => {
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    if (!isAppOnline()) {
       const cachedActive = await getMeta<Caisse | null>('active_caisse');
       setActiveCaisse(cachedActive ?? null);
       return;
@@ -110,7 +111,7 @@ export function useCaisses(locationId?: string | null) {
       const id = crypto.randomUUID();
       const resolvedLocationId = input.location_id !== undefined ? input.location_id : (locationId ?? null);
 
-      if (!navigator.onLine) {
+      if (!isAppOnline()) {
         let userId: string | null = null;
         try {
           const { data: { user } } = await supabase.auth.getUser();
@@ -183,7 +184,7 @@ export function useCaisses(locationId?: string | null) {
         updated_at: now,
       };
 
-      if (!navigator.onLine) {
+      if (!isAppOnline()) {
         await queueOp({
           localId: `${id}_close`,
           op: 'caisse',
@@ -209,7 +210,7 @@ export function useCaisses(locationId?: string | null) {
   }, [locationId, activeCaisse, refetch]);
 
   const deleteCaisse = useCallback(async (id: string): Promise<void> => {
-    if (!navigator.onLine) throw new Error('Suppression impossible hors ligne.');
+    if (!isAppOnline()) throw new Error('Suppression impossible hors ligne.');
     await supabase.from('pos_sales').update({ caisse_id: null }).eq('caisse_id', id);
     await supabase.from('caisse_closings').update({ caisse_id: null }).eq('caisse_id', id);
     await supabase.from('accounting_entries').update({ caisse_id: null }).eq('caisse_id', id);
