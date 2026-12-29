@@ -35,6 +35,7 @@ interface Row {
   unit_price: string;
   discount: string;
   original_price?: number;
+  original_discount?: number;
 }
 
 interface SalePriceOption {
@@ -42,30 +43,54 @@ interface SalePriceOption {
   price: number;
 }
 
-function getProductSalePrices(product: Product, locId: string | null): { options: SalePriceOption[]; minPrice: number } {
+const PRICE_EPS = 1e-6;
+
+function getProductSalePrices(
+  product: Product,
+  locId: string | null,
+  allPriceTypes?: PriceType[],
+): { options: SalePriceOption[]; minPrice: number } {
   const options: SalePriceOption[] = [];
-  if (product.price > 0) {
-    options.push({ label: 'Standard', price: Number(product.price) });
-  }
   const seen = new Set<string>();
+  const addOption = (label: string, price: number) => {
+    const cleanLabel = label.trim() || 'Tarif';
+    const numPrice = Number(price);
+    if (!(numPrice > 0)) return;
+    const key = `${cleanLabel.toLowerCase()}:${numPrice}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    options.push({ label: cleanLabel, price: numPrice });
+  };
+
+  if (Number(product.price) > 0) {
+    addOption('Standard', Number(product.price));
+  }
+
+  const priceTypeById = allPriceTypes && allPriceTypes.length > 0
+    ? new Map(allPriceTypes.map(pt => [pt.id, pt]))
+    : null;
+
   for (const pr of product.prices ?? []) {
-    if (!pr || !(pr.price > 0)) continue;
-    if (pr.price_type?.active === false) continue;
-    const norm = (pr.price_type?.name ?? '').trim().toLowerCase();
+    if (!pr || !(Number(pr.price) > 0)) continue;
+    const ptObj = pr.price_type ?? priceTypeById?.get(pr.price_type_id) ?? undefined;
+    if (ptObj?.active === false) continue;
+    const norm = (ptObj?.name ?? '').trim().toLowerCase();
     if (norm === 'prix mini' || norm === 'prix maxi') continue;
     if (locId) {
       if (pr.location_id && pr.location_id !== locId) continue;
-      if (pr.price_type && !isPriceTypeForLocation(pr.price_type, locId)) continue;
+      if (ptObj && !isPriceTypeForLocation(ptObj, locId)) continue;
     }
-    const label = pr.price_type?.name?.trim() || 'Tarif';
-    const key = `${label.toLowerCase()}:${pr.price}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    options.push({ label, price: Number(pr.price) });
+    addOption(ptObj?.name || 'Tarif', Number(pr.price));
   }
+
   if (options.length === 0) return { options: [], minPrice: 0 };
+  options.sort((a, b) => b.price - a.price);
   const minPrice = Math.min(...options.map(o => o.price));
   return { options, minPrice };
+}
+
+function formatSalePriceSummary(options: SalePriceOption[]): string {
+  return options.map(o => `${o.label} : ${fmtPrice(o.price)}`).join(', ');
 }
 
 function fmtPrice(n: number) {
@@ -137,6 +162,7 @@ export function InvoiceForm({
       unit_price: String(i.unit_price),
       discount: String(i.discount ?? 0),
       original_price: Number(i.unit_price),
+      original_discount: Number(i.discount ?? 0),
     })));
     setLoadingEdit(false);
   }, [editId, fetchOne]);
@@ -206,8 +232,8 @@ export function InvoiceForm({
 
   function selectProduct(key: string, productId: string) {
     const p = products.find(p => p.id === productId);
-    if (!p) { updateRow(key, { product_id: null, description: '', original_price: undefined }); return; }
-    updateRow(key, { product_id: p.id, description: p.name, unit_price: String(p.price), original_price: undefined });
+    if (!p) { updateRow(key, { product_id: null, description: '', original_price: undefined, original_discount: undefined }); return; }
+    updateRow(key, { product_id: p.id, description: p.name, unit_price: String(p.price), original_price: undefined, original_discount: undefined });
   }
 
   function openQuickCreate(key: string) {
@@ -304,15 +330,43 @@ export function InvoiceForm({
       if (!r.description.trim() || !r.product_id) continue;
       const p = products.find(pr => pr.id === r.product_id);
       if (!p) continue;
-      const { minPrice } = getProductSalePrices(p, invLocationId);
+      const { options, minPrice } = getProductSalePrices(p, invLocationId, priceTypes);
       if (minPrice <= 0) continue;
-      const enteredPrice = parseFloat(r.unit_price);
-      const effectiveEntered = Number.isNaN(enteredPrice) ? 0 : enteredPrice;
-      const isUnchangedLegacyEdit = Boolean(editId) && r.original_price != null && effectiveEntered === r.original_price;
-      if (!isUnchangedLegacyEdit && effectiveEntered < minPrice) {
-        setErr(
-          `Prix trop bas pour « ${p.name} » : ${fmtPrice(effectiveEntered)} saisi (minimum autorisé : ${fmtPrice(minPrice)}).`,
-        );
+      const enteredPriceRaw = parseFloat(r.unit_price);
+      const effectiveEntered = Number.isNaN(enteredPriceRaw) ? 0 : enteredPriceRaw;
+      const qty = parseFloat(r.quantity) || 0;
+      const discount = parseFloat(r.discount) || 0;
+      const netUnitPrice = qty > 0 ? (qty * effectiveEntered - discount) / qty : effectiveEntered;
+      const isUnchangedLegacyEdit =
+        Boolean(editId) &&
+        r.original_price != null &&
+        Math.abs(effectiveEntered - r.original_price) <= PRICE_EPS &&
+        (r.original_discount == null || Math.abs(discount - r.original_discount) <= PRICE_EPS);
+      if (isUnchangedLegacyEdit) continue;
+
+      if (effectiveEntered < minPrice - PRICE_EPS) {
+        if (options.length > 1) {
+          setErr(
+            `Prix refusé pour « ${p.name} » : ${fmtPrice(effectiveEntered)} est inférieur à tous les types de prix (${formatSalePriceSummary(options)}). Minimum autorisé : ${fmtPrice(minPrice)}.`,
+          );
+        } else {
+          setErr(
+            `Prix refusé pour « ${p.name} » : ${fmtPrice(effectiveEntered)} saisi (minimum autorisé : ${fmtPrice(minPrice)}).`,
+          );
+        }
+        return;
+      }
+
+      if (discount > 0 && qty > 0 && netUnitPrice < minPrice - PRICE_EPS) {
+        if (options.length > 1) {
+          setErr(
+            `Remise trop élevée pour « ${p.name} » : le prix net unitaire (${fmtPrice(netUnitPrice)}) est inférieur à tous les types de prix (${formatSalePriceSummary(options)}). Minimum autorisé : ${fmtPrice(minPrice)}.`,
+          );
+        } else {
+          setErr(
+            `Remise trop élevée pour « ${p.name} » : le prix net unitaire (${fmtPrice(netUnitPrice)}) est inférieur au minimum autorisé (${fmtPrice(minPrice)}).`,
+          );
+        }
         return;
       }
     }
@@ -480,21 +534,36 @@ export function InvoiceForm({
             </thead>
             <tbody className="divide-y divide-gray-200/40">
               {rows.map((row, idx) => {
-                const lineTotal = Math.max((parseFloat(row.quantity) || 0) * (parseFloat(row.unit_price) || 0) - (parseFloat(row.discount) || 0), 0);
+                const qty = parseFloat(row.quantity) || 0;
+                const discount = parseFloat(row.discount) || 0;
+                const lineTotal = Math.max(qty * (parseFloat(row.unit_price) || 0) - discount, 0);
                 const rowProduct = row.product_id ? products.find(p => p.id === row.product_id) : undefined;
-                const priceInfo = rowProduct ? getProductSalePrices(rowProduct, effectiveQuickLocationId) : null;
+                const priceInfo = rowProduct ? getProductSalePrices(rowProduct, effectiveQuickLocationId, priceTypes) : null;
                 const minPrice = priceInfo?.minPrice ?? 0;
                 const enteredRaw = parseFloat(row.unit_price);
                 const enteredPrice = Number.isNaN(enteredRaw) ? 0 : enteredRaw;
-                const isUnchangedLegacyEdit = Boolean(editId) && row.original_price != null && enteredPrice === row.original_price;
-                const isTooLow = Boolean(rowProduct && minPrice > 0 && !isUnchangedLegacyEdit && enteredPrice < minPrice);
+                const netUnitPrice = qty > 0 ? (qty * enteredPrice - discount) / qty : enteredPrice;
+                const isUnchangedLegacyEdit =
+                  Boolean(editId) &&
+                  row.original_price != null &&
+                  Math.abs(enteredPrice - row.original_price) <= PRICE_EPS &&
+                  (row.original_discount == null || Math.abs(discount - row.original_discount) <= PRICE_EPS);
+                const isUnitTooLow = Boolean(rowProduct && minPrice > 0 && !isUnchangedLegacyEdit && enteredPrice < minPrice - PRICE_EPS);
+                const isNetTooLow = Boolean(
+                  rowProduct &&
+                  minPrice > 0 &&
+                  !isUnchangedLegacyEdit &&
+                  discount > 0 &&
+                  qty > 0 &&
+                  netUnitPrice < minPrice - PRICE_EPS,
+                );
                 return (
                   <tr key={row.key}>
                     <td className="px-4 py-2 pl-5">
                       <div className="space-y-1.5">
                         <SearchableSelect
                           value={row.product_id ?? ''}
-                          onChange={v => v ? selectProduct(row.key, v) : updateRow(row.key, { product_id: null, original_price: undefined })}
+                          onChange={v => v ? selectProduct(row.key, v) : updateRow(row.key, { product_id: null, original_price: undefined, original_discount: undefined })}
                           placeholder="— Article libre —"
                           emptyOption="— Article libre —"
                           size="sm"
@@ -549,7 +618,7 @@ export function InvoiceForm({
                         step="any"
                         min="0"
                         className={`w-full rounded border px-2 py-1.5 text-sm tabular-nums outline-none transition ${
-                          isTooLow
+                          isUnitTooLow
                             ? 'border-red-400 bg-red-50/50 text-red-700 focus:border-red-500'
                             : 'border-gray-300 bg-gray-100/50 text-gray-800 focus:border-blue-500'
                         }`}
@@ -558,8 +627,8 @@ export function InvoiceForm({
                         placeholder="0"
                       />
                       {rowProduct && minPrice > 0 && (
-                        <p className={`mt-0.5 text-[10px] tabular-nums ${isTooLow ? 'font-semibold text-red-600' : 'text-gray-400'}`}>
-                          Min. : {fmtPrice(minPrice)}
+                        <p className={`mt-0.5 text-[10px] tabular-nums ${isUnitTooLow ? 'font-semibold text-red-600' : 'text-gray-400'}`}>
+                          Min. : {fmtPrice(minPrice)}{isUnitTooLow ? ' • Trop bas' : ''}
                         </p>
                       )}
                     </td>
@@ -568,11 +637,20 @@ export function InvoiceForm({
                         type="number"
                         step="any"
                         min="0"
-                        className="w-full rounded border border-gray-300 bg-gray-100/50 px-2 py-1.5 text-sm tabular-nums text-red-500 outline-none focus:border-blue-500"
+                        className={`w-full rounded border px-2 py-1.5 text-sm tabular-nums outline-none transition ${
+                          isNetTooLow && !isUnitTooLow
+                            ? 'border-red-400 bg-red-50/50 text-red-700 focus:border-red-500'
+                            : 'border-gray-300 bg-gray-100/50 text-red-500 focus:border-blue-500'
+                        }`}
                         value={row.discount}
                         onChange={e => updateRow(row.key, { discount: e.target.value })}
                         placeholder="0"
                       />
+                      {isNetTooLow && !isUnitTooLow && (
+                        <p className="mt-0.5 text-[10px] font-semibold tabular-nums text-red-600">
+                          Net : {fmtPrice(netUnitPrice)} &lt; min.
+                        </p>
+                      )}
                     </td>
                     <td className="px-3 py-2 text-right tabular-nums font-medium text-gray-800">
                       {fmt(lineTotal)}

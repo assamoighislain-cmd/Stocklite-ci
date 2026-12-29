@@ -671,26 +671,31 @@ export function exportStockReportPdf(opts: StockReportPdfOptions): void {
     doc.addPage();
     sigY = marginTop + 4;
   }
-  const sigGap = 8;
-  const sigWidth = (usableWidth - sigGap) / 2;
-
-  const sigTitles = [
-    'Établi par (Magasinier / Gestionnaire)',
-    'Contrôlé et validé par (Responsable)',
-  ];
+  const sigTitles = isCommercial
+    ? [
+        'Établi par (Magasinier)',
+        'Signature du commercial',
+        'Contrôlé par (Responsable)',
+      ]
+    : [
+        'Établi par (Magasinier / Gestionnaire)',
+        'Contrôlé et validé par (Responsable)',
+      ];
+  const sigGap = isCommercial ? 5 : 8;
+  const sigWidth = (usableWidth - sigGap * (sigTitles.length - 1)) / sigTitles.length;
   sigTitles.forEach((title, i) => {
     const sx = marginX + i * (sigWidth + sigGap);
     doc.setDrawColor(203, 213, 225);
     doc.setLineWidth(0.25);
     doc.rect(sx, sigY, sigWidth, sigBoxHeight);
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(6.8);
+    doc.setFontSize(isCommercial ? 6.4 : 6.8);
     doc.setTextColor(51, 65, 85);
-    doc.text(pdfSafe(title).toUpperCase(), sx + 3, sigY + 4.5);
+    doc.text(pdfSafe(title).toUpperCase(), sx + 2.8, sigY + 4.5);
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(6.5);
+    doc.setFontSize(6.2);
     doc.setTextColor(100, 116, 139);
-    doc.text('Nom, date et signature :', sx + 3, sigY + sigBoxHeight - 3);
+    doc.text('Nom, date et signature :', sx + 2.8, sigY + sigBoxHeight - 3);
   });
 
   // ── Running Footer on Every Page ───────────────────────────────
