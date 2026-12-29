@@ -2,8 +2,9 @@ import { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   Package, TrendingUp, TrendingDown, AlertTriangle, ArrowUpCircle,
   ArrowDownCircle, SlidersHorizontal, History, Search, MapPin, Printer, Banknote, Download, Loader2,
+  ChevronLeft, ChevronRight,
 } from 'lucide-react';
-import type { Product, PriceType, ProductPriceType, StockMovement, StockMovementType } from '../types';
+import type { Product, ProductFamily, PriceType, ProductPriceType, StockMovement, StockMovementType } from '../types';
 import { MOVEMENT_LABELS } from '../types';
 import { Modal } from './Modal';
 import { fmtQty } from '../lib/format';
@@ -30,6 +31,7 @@ interface LocationStockRow {
 
 interface StockPageProps {
   products: Product[];
+  families?: ProductFamily[];
   priceTypes?: PriceType[];
   currency: string;
   companyName?: string;
@@ -150,9 +152,12 @@ function MovementForm({ products, type, preselectedId, onSubmit, onClose }: Move
   );
 }
 
-export function StockPage({ products, priceTypes = [], currency, companyName, onAddMovement, fetchMovements, movements, movementsLoading, locations, activeLocationId, readOnly, showPurchasePrice }: StockPageProps) {
+export function StockPage({ products, families = [], priceTypes = [], currency, companyName, onAddMovement, fetchMovements, movements, movementsLoading, locations, activeLocationId, readOnly, showPurchasePrice }: StockPageProps) {
   const [filter, setFilter] = useState<StockFilter>('all');
+  const [familyFilter, setFamilyFilter] = useState<string>('all');
   const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(100);
   const [activeTab, setActiveTab] = useState<'stock' | 'movements'>('stock');
   const [modalType, setModalType] = useState<'entree' | 'sortie' | 'ajustement' | null>(null);
   const [preselectedId, setPreselectedId] = useState<string | undefined>();
@@ -194,49 +199,56 @@ export function StockPage({ products, priceTypes = [], currency, companyName, on
     setCrossLoading(true);
     const map = new Map<string, LocationStockRow>();
     const ptPricesMap = new Map<string, Map<string, number>>();
-    let from = 0;
     const PAGE = 1000;
-    while (true) {
-      const { data, error } = await supabase
-        .from('location_stock')
-        .select('product_id, stock_quantity, stock_min, price')
-        .eq('location_id', locId)
-        .range(from, from + PAGE - 1);
-      if (error || !data) break;
-      for (const row of data as LocationStockRow[]) {
-        map.set(row.product_id, {
-          product_id: row.product_id,
-          stock_quantity: Number(row.stock_quantity),
-          stock_min: Number(row.stock_min),
-          price: row.price != null ? Number(row.price) : null,
-        });
-      }
-      if (data.length < PAGE) break;
-      from += PAGE;
-    }
 
-    let ptFrom = 0;
-    while (true) {
-      const { data: lpData, error: lpError } = await supabase
-        .from('location_product_price_types')
-        .select('product_id, price_type_id, price')
-        .eq('location_id', locId)
-        .range(ptFrom, ptFrom + PAGE - 1);
-      if (lpError || !lpData) break;
-      for (const row of lpData as { product_id: string; price_type_id: string; price: number }[]) {
-        const val = Number(row.price);
-        if (val >= 0) {
-          let inner = ptPricesMap.get(row.product_id);
-          if (!inner) {
-            inner = new Map();
-            ptPricesMap.set(row.product_id, inner);
-          }
-          inner.set(row.price_type_id, val);
+    const loadStock = async () => {
+      let from = 0;
+      while (true) {
+        const { data, error } = await supabase
+          .from('location_stock')
+          .select('product_id, stock_quantity, stock_min, price')
+          .eq('location_id', locId)
+          .range(from, from + PAGE - 1);
+        if (error || !data) break;
+        for (const row of data as LocationStockRow[]) {
+          map.set(row.product_id, {
+            product_id: row.product_id,
+            stock_quantity: Number(row.stock_quantity),
+            stock_min: Number(row.stock_min),
+            price: row.price != null ? Number(row.price) : null,
+          });
         }
+        if (data.length < PAGE) break;
+        from += PAGE;
       }
-      if (lpData.length < PAGE) break;
-      ptFrom += PAGE;
-    }
+    };
+
+    const loadLocPrices = async () => {
+      let ptFrom = 0;
+      while (true) {
+        const { data: lpData, error: lpError } = await supabase
+          .from('location_product_price_types')
+          .select('product_id, price_type_id, price')
+          .eq('location_id', locId)
+          .range(ptFrom, ptFrom + PAGE - 1);
+        if (lpError || !lpData) break;
+        for (const row of lpData as { product_id: string; price_type_id: string; price: number }[]) {
+          const val = Number(row.price);
+          if (val >= 0) {
+            let inner = ptPricesMap.get(row.product_id);
+            if (!inner) {
+              inner = new Map();
+              ptPricesMap.set(row.product_id, inner);
+            }
+            inner.set(row.price_type_id, val);
+          }
+        }
+        if (lpData.length < PAGE) break;
+        ptFrom += PAGE;
+      }
+    };
+
+    await Promise.all([loadStock(), loadLocPrices()]);
 
     setCrossStock(map);
     setCrossLocPrices(ptPricesMap);
@@ -259,22 +271,23 @@ export function StockPage({ products, priceTypes = [], currency, companyName, on
     }
   }, [activeLocationId]);
 
-  // Fetch reference counts per location
+  // Fetch reference counts per location in parallel
   useEffect(() => {
     if (!locations || locations.length === 0) return;
     let cancelled = false;
     (async () => {
-      const counts: { locationId: string; count: number }[] = [];
-      for (const loc of locations) {
-        const { count, error } = await supabase
-          .from('location_stock')
-          .select('*', { count: 'exact', head: true })
-          .eq('location_id', loc.id);
-        if (!cancelled && !error) {
-          counts.push({ locationId: loc.id, count: count ?? 0 });
-        }
+      const results = await Promise.all(
+        locations.map(async loc => {
+          const { count, error } = await supabase
+            .from('location_stock')
+            .select('*', { count: 'exact', head: true })
+            .eq('location_id', loc.id);
+          return error ? null : { locationId: loc.id, count: count ?? 0 };
+        }),
+      );
+      if (!cancelled) {
+        setLocRefCounts(results.filter((r): r is { locationId: string; count: number } => r !== null));
       }
-      if (!cancelled) setLocRefCounts(counts);
     })();
     return () => { cancelled = true; };
   }, [locations]);
@@ -395,23 +408,92 @@ export function StockPage({ products, priceTypes = [], currency, companyName, on
       });
   }, [products, isViewingSpecificLocation, selectedLocId, crossStock, crossLocPrices, locationPriceTypes]);
 
+  const locationNameById = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const l of locations ?? []) m.set(l.id, l.name);
+    return m;
+  }, [locations]);
+
+  const locRefCountById = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const rc of locRefCounts) m.set(rc.locationId, rc.count);
+    return m;
+  }, [locRefCounts]);
+
+  const familyMap = useMemo(() => {
+    const m = new Map<string, { id: string; name: string; color: string; sort_order: number }>();
+    for (const f of families) {
+      m.set(f.id, { id: f.id, name: f.name, color: f.color, sort_order: f.sort_order ?? 0 });
+    }
+    for (const p of products) {
+      if (p.family && p.family_id && !m.has(p.family_id)) {
+        m.set(p.family_id, {
+          id: p.family_id,
+          name: p.family.name,
+          color: p.family.color,
+          sort_order: p.family.sort_order ?? 0,
+        });
+      }
+    }
+    return m;
+  }, [families, products]);
+
+  const { familyOptions, unassignedActiveCount } = useMemo(() => {
+    const counts = new Map<string, number>();
+    let unassigned = 0;
+    for (const p of displayProducts) {
+      if (!p.active) continue;
+      if (!p.family_id) unassigned++;
+      else counts.set(p.family_id, (counts.get(p.family_id) ?? 0) + 1);
+    }
+    const opts = Array.from(familyMap.values())
+      .map(f => ({ ...f, count: counts.get(f.id) ?? 0 }))
+      .filter(f => f.count > 0 || f.id === familyFilter)
+      .sort((a, b) => a.sort_order - b.sort_order || a.name.localeCompare(b.name, 'fr'));
+    return { familyOptions: opts, unassignedActiveCount: unassigned };
+  }, [displayProducts, familyMap, familyFilter]);
+
   const trackedProducts = useMemo(() => displayProducts.filter(p => p.track_stock), [displayProducts]);
 
   const filtered = useMemo(() => {
     const base = displayProducts.filter(p => p.active);
     const q = search.trim().toLowerCase();
-    const matchSearch = (p: Product) =>
-      !q ||
-      p.name.toLowerCase().includes(q) ||
-      (p.reference ?? '').toLowerCase().includes(q) ||
-      (p.barcode ?? '').toLowerCase().includes(q);
+    const matchFamily = (p: Product) => {
+      if (familyFilter === 'all') return true;
+      if (familyFilter === '__none') return !p.family_id;
+      return p.family_id === familyFilter;
+    };
+    const matchSearch = (p: Product) => {
+      if (!q) return true;
+      const famName = (p.family_id ? familyMap.get(p.family_id)?.name : undefined) ?? p.family?.name ?? '';
+      return (
+        p.name.toLowerCase().includes(q) ||
+        (p.reference ?? '').toLowerCase().includes(q) ||
+        (p.barcode ?? '').toLowerCase().includes(q) ||
+        famName.toLowerCase().includes(q)
+      );
+    };
+    let res = base.filter(matchFamily);
     switch (filter) {
-      case 'low':    return base.filter(p => p.track_stock && p.stock_quantity > 0 && p.stock_quantity <= p.stock_min).filter(matchSearch);
-      case 'out':    return base.filter(p => p.track_stock && p.stock_quantity <= 0).filter(matchSearch);
-      case 'untracked': return base.filter(p => !p.track_stock).filter(matchSearch);
-      default:       return base.filter(matchSearch);
+      case 'low':       res = res.filter(p => p.track_stock && p.stock_quantity > 0 && p.stock_quantity <= p.stock_min); break;
+      case 'out':       res = res.filter(p => p.track_stock && p.stock_quantity <= 0); break;
+      case 'untracked': res = res.filter(p => !p.track_stock); break;
+      default: break;
     }
-  }, [displayProducts, filter, search]);
+    return q ? res.filter(matchSearch) : res;
+  }, [displayProducts, filter, familyFilter, search, familyMap]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [filter, familyFilter, search, selectedLocId, pageSize]);
+
+  const totalPages = pageSize > 0 ? Math.max(1, Math.ceil(filtered.length / pageSize)) : 1;
+  const safePage = Math.min(page, totalPages);
+  const pagedFiltered = useMemo(() => {
+    if (pageSize <= 0) return filtered;
+    const start = (safePage - 1) * pageSize;
+    return filtered.slice(start, start + pageSize);
+  }, [filtered, safePage, pageSize]);
 
   const stats = useMemo(() => {
     const tracked = displayProducts.filter(p => p.track_stock && p.active);
@@ -441,7 +523,7 @@ export function StockPage({ products, priceTypes = [], currency, companyName, on
     new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 0 }).format(n) + ' ' + currency;
 
   const canEdit = !readOnly && !isViewingOtherLocation && isViewingSpecificLocation;
-  const selectedLocName = locations?.find(l => l.id === selectedLocId)?.name ?? 'Ma boutique';
+  const selectedLocName = locationNameById.get(selectedLocId) ?? 'Ma boutique';
 
   function buildStockHtml(mode: 'standard' | 'commercial' = 'standard'): string {
     const isCommercial = mode === 'commercial';
@@ -452,6 +534,12 @@ export function StockPage({ products, priceTypes = [], currency, companyName, on
     const now = new Date().toLocaleString('fr-FR', { dateStyle: 'long', timeStyle: 'short' });
     const locLabel = isViewingSpecificLocation ? selectedLocName : 'Toutes les boutiques';
     const filterLabel = { all: 'Tous les articles', low: 'Stock bas', out: 'En rupture', untracked: 'Non suivis' }[filter];
+    const familyFilterLabel =
+      familyFilter === 'all'
+        ? null
+        : familyFilter === '__none'
+          ? 'Sans famille'
+          : (familyMap.get(familyFilter)?.name ?? null);
 
     const docPriceTypes = isViewingSpecificLocation
       ? locationPriceTypes.filter(pt =>
@@ -479,67 +567,130 @@ export function StockPage({ products, priceTypes = [], currency, companyName, on
     const renderMoney = (n: number) =>
       `<span class="money"><span class="amt">${esc(fmtPdfNum(n, 0))}</span><span class="cur">${esc(currency)}</span></span>`;
 
-    const rows = filtered.map((p, i) => {
-      const isOut = p.track_stock && p.stock_quantity <= 0;
-      const isLow = p.track_stock && p.stock_quantity > 0 && p.stock_quantity <= p.stock_min;
-      if (isOut) countOut++;
-      if (isLow) countLow++;
-
-      const stateLabel = !p.track_stock ? 'Non suivi' : isOut ? 'Rupture' : isLow ? 'Stock bas' : 'Disponible';
-      const stateClass = !p.track_stock ? 'st-muted' : isOut ? 'st-out' : isLow ? 'st-low' : 'st-ok';
-
-      const qtyPositive = p.track_stock && p.stock_quantity > 0 ? p.stock_quantity : 0;
-      const stockVal = p.track_stock ? p.stock_quantity * p.purchase_price : 0;
-      const caPotentiel = p.track_stock ? p.stock_quantity * p.price : 0;
-      const margeUnit = p.price > 0 && p.purchase_price > 0 ? p.price - p.purchase_price : 0;
-      const margePct = p.price > 0 && p.purchase_price > 0 ? ((p.price - p.purchase_price) / p.price) * 100 : 0;
-      const hasWeight = p.weight != null && Number(p.weight) > 0;
-
-      totalFilteredPieces += qtyPositive;
-      totalFilteredStockVal += stockVal;
-      totalFilteredCaPotentiel += caPotentiel;
-      if (p.track_stock) {
-        totalFilteredMarge += p.stock_quantity * (p.price - p.purchase_price);
+    // Group filtered articles by family, sorted by family sort_order then name ("Sans famille" last)
+    const groupedMap = new Map<string, { key: string; name: string; color: string; sort_order: number; isNone: boolean; items: Product[] }>();
+    for (const p of filtered) {
+      const famInfo = p.family_id ? familyMap.get(p.family_id) : undefined;
+      const key = famInfo ? famInfo.id : '__none';
+      let grp = groupedMap.get(key);
+      if (!grp) {
+        grp = {
+          key,
+          name: famInfo ? famInfo.name : 'Sans famille',
+          color: famInfo ? famInfo.color : '#94a3b8',
+          sort_order: famInfo ? famInfo.sort_order : Number.MAX_SAFE_INTEGER,
+          isNone: !famInfo,
+          items: [],
+        };
+        groupedMap.set(key, grp);
       }
-
-      let specificPtCells = '';
-      if (extraPtCols > 0) {
-        if (useDedicatedDocPts) {
-          specificPtCells = docPriceTypes.map(pt => {
-            const match = (p.prices ?? []).find(pr => pr.price_type_id === pt.id);
-            const v = match?.price ?? 0;
-            return `<td class="num right muted">${v > 0 ? renderMoney(v) : '—'}</td>`;
-          }).join('');
-        } else {
-          const allowed = new Set(docPriceTypes.map(pt => pt.id));
-          const items = (p.prices ?? []).filter(pr => allowed.has(pr.price_type_id) && pr.price > 0);
-          specificPtCells = items.length === 0
-            ? '<td class="muted">—</td>'
-            : `<td>${items.map(pr => `<span class="pt-tag">${esc(pr.price_type?.name ?? '')} : <b class="num">${renderMoney(pr.price)}</b></span>`).join(' ')}</td>`;
-        }
-      }
-
-      return `<tr class="doc-row">
-        <td class="num center muted">${i + 1}</td>
-        <td>
-          <span class="prod-name">${esc(p.name)}</span>
-          ${p.unit ? `<span class="prod-unit">${esc(p.unit)}</span>` : ''}
-        </td>
-        <td class="num right muted">${hasWeight ? `${esc(fmtPdfQty(Number(p.weight)))} kg` : '—'}</td>
-        <td class="mono muted">${p.reference ? esc(p.reference) : '—'}</td>
-        <td class="num right bold ${isOut ? 'txt-danger' : !isCommercial && isLow ? 'txt-warn' : ''}">${p.track_stock ? esc(fmtPdfQty(p.stock_quantity)) : '—'}</td>
-        ${!isCommercial ? `<td class="num right muted">${p.track_stock ? esc(fmtPdfQty(p.stock_min)) : '—'}</td>` : ''}
-        <td class="num right">${p.price > 0 ? renderMoney(p.price) : '—'}</td>
-        ${specificPtCells}
-        ${showFinancialCols ? `<td class="num right">${p.purchase_price > 0 ? renderMoney(p.purchase_price) : '—'}</td>` : ''}
-        ${showFinancialCols ? `<td class="num right semibold">${p.track_stock && p.purchase_price > 0 ? renderMoney(stockVal) : '—'}</td>` : ''}
-        ${showCaPotentielCol ? `<td class="num right">${p.track_stock && p.price > 0 ? renderMoney(caPotentiel) : '—'}</td>` : ''}
-        ${showFinancialCols ? `<td class="num right">${margeUnit > 0 ? `${renderMoney(margeUnit)} <span class="pct">(${margePct.toFixed(0)}%)</span>` : '—'}</td>` : ''}
-        ${!isCommercial ? `<td class="center"><span class="status-tag ${stateClass}">${stateLabel}</span></td>` : ''}
-      </tr>`;
-    }).join('');
+      grp.items.push(p);
+    }
+    const groups = Array.from(groupedMap.values()).sort((a, b) => {
+      if (a.isNone !== b.isNone) return a.isNone ? 1 : -1;
+      return a.sort_order - b.sort_order || a.name.localeCompare(b.name, 'fr');
+    });
+    for (const grp of groups) {
+      grp.items.sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+    }
 
     const totalCols = (isCommercial ? 7 : (showFinancialCols ? 12 : 8)) + extraPtCols;
+
+    let rowIndex = 0;
+    const rows = groups.map(grp => {
+      let grpPieces = 0;
+      let grpStockVal = 0;
+      let grpCaPotentiel = 0;
+      let grpMarge = 0;
+
+      const headerRow = `<tr class="group-header">
+        <td colspan="${totalCols}">
+          <span class="fam-dot" style="background:${esc(grp.color)}"></span>
+          <span class="fam-title">${esc(grp.name)}</span>
+          <span class="fam-count">(${grp.items.length} référence${grp.items.length > 1 ? 's' : ''})</span>
+        </td>
+      </tr>`;
+
+      const itemRows = grp.items.map(p => {
+        rowIndex++;
+        const isOut = p.track_stock && p.stock_quantity <= 0;
+        const isLow = p.track_stock && p.stock_quantity > 0 && p.stock_quantity <= p.stock_min;
+        if (isOut) countOut++;
+        if (isLow) countLow++;
+
+        const stateLabel = !p.track_stock ? 'Non suivi' : isOut ? 'Rupture' : isLow ? 'Stock bas' : 'Disponible';
+        const stateClass = !p.track_stock ? 'st-muted' : isOut ? 'st-out' : isLow ? 'st-low' : 'st-ok';
+
+        const qtyPositive = p.track_stock && p.stock_quantity > 0 ? p.stock_quantity : 0;
+        const stockVal = p.track_stock ? p.stock_quantity * p.purchase_price : 0;
+        const caPotentiel = p.track_stock ? p.stock_quantity * p.price : 0;
+        const margeProd = p.track_stock ? p.stock_quantity * (p.price - p.purchase_price) : 0;
+        const margeUnit = p.price > 0 && p.purchase_price > 0 ? p.price - p.purchase_price : 0;
+        const margePct = p.price > 0 && p.purchase_price > 0 ? ((p.price - p.purchase_price) / p.price) * 100 : 0;
+        const hasWeight = p.weight != null && Number(p.weight) > 0;
+
+        totalFilteredPieces += qtyPositive;
+        totalFilteredStockVal += stockVal;
+        totalFilteredCaPotentiel += caPotentiel;
+        totalFilteredMarge += margeProd;
+
+        grpPieces += qtyPositive;
+        grpStockVal += stockVal;
+        grpCaPotentiel += caPotentiel;
+        grpMarge += margeProd;
+
+        let specificPtCells = '';
+        if (extraPtCols > 0) {
+          if (useDedicatedDocPts) {
+            specificPtCells = docPriceTypes.map(pt => {
+              const match = (p.prices ?? []).find(pr => pr.price_type_id === pt.id);
+              const v = match?.price ?? 0;
+              return `<td class="num right muted">${v > 0 ? renderMoney(v) : '—'}</td>`;
+            }).join('');
+          } else {
+            const allowed = new Set(docPriceTypes.map(pt => pt.id));
+            const items = (p.prices ?? []).filter(pr => allowed.has(pr.price_type_id) && pr.price > 0);
+            specificPtCells = items.length === 0
+              ? '<td class="muted">—</td>'
+              : `<td>${items.map(pr => `<span class="pt-tag">${esc(pr.price_type?.name ?? '')} : <b class="num">${renderMoney(pr.price)}</b></span>`).join(' ')}</td>`;
+          }
+        }
+
+        return `<tr class="doc-row">
+          <td class="num center muted">${rowIndex}</td>
+          <td>
+            <span class="prod-name">${esc(p.name)}</span>
+            ${p.unit ? `<span class="prod-unit">${esc(p.unit)}</span>` : ''}
+          </td>
+          <td class="num right muted">${hasWeight ? `${esc(fmtPdfQty(Number(p.weight)))} kg` : '—'}</td>
+          <td class="mono muted">${p.reference ? esc(p.reference) : '—'}</td>
+          <td class="num right bold ${isOut ? 'txt-danger' : !isCommercial && isLow ? 'txt-warn' : ''}">${p.track_stock ? esc(fmtPdfQty(p.stock_quantity)) : '—'}</td>
+          ${!isCommercial ? `<td class="num right muted">${p.track_stock ? esc(fmtPdfQty(p.stock_min)) : '—'}</td>` : ''}
+          <td class="num right">${p.price > 0 ? renderMoney(p.price) : '—'}</td>
+          ${specificPtCells}
+          ${showFinancialCols ? `<td class="num right">${p.purchase_price > 0 ? renderMoney(p.purchase_price) : '—'}</td>` : ''}
+          ${showFinancialCols ? `<td class="num right semibold">${p.track_stock && p.purchase_price > 0 ? renderMoney(stockVal) : '—'}</td>` : ''}
+          ${showCaPotentielCol ? `<td class="num right">${p.track_stock && p.price > 0 ? renderMoney(caPotentiel) : '—'}</td>` : ''}
+          ${showFinancialCols ? `<td class="num right">${margeUnit > 0 ? `${renderMoney(margeUnit)} <span class="pct">(${margePct.toFixed(0)}%)</span>` : '—'}</td>` : ''}
+          ${!isCommercial ? `<td class="center"><span class="status-tag ${stateClass}">${stateLabel}</span></td>` : ''}
+        </tr>`;
+      }).join('');
+
+      const subtotalRow = `<tr class="group-subtotal">
+        <td colspan="4" class="right">Sous-total — ${esc(grp.name)} (${grp.items.length} réf.)</td>
+        <td class="num right">${esc(fmtPdfNum(grpPieces, 2))}</td>
+        ${!isCommercial ? '<td></td>' : ''}
+        <td></td>
+        ${Array.from({ length: extraPtCols }).map(() => '<td></td>').join('')}
+        ${showFinancialCols ? '<td></td>' : ''}
+        ${showFinancialCols ? `<td class="num right">${renderMoney(grpStockVal)}</td>` : ''}
+        ${showCaPotentielCol ? `<td class="num right">${renderMoney(grpCaPotentiel)}</td>` : ''}
+        ${showFinancialCols ? `<td class="num right">${renderMoney(grpMarge)}</td>` : ''}
+        ${!isCommercial ? '<td></td>' : ''}
+      </tr>`;
+
+      return headerRow + itemRows + subtotalRow;
+    }).join('');
 
     const specificPtHeaders = extraPtCols === 0
       ? ''
@@ -601,6 +752,11 @@ export function StockPage({ products, priceTypes = [], currency, companyName, on
       thead th{background:#ffffff;color:#0f172a;padding:7px 6px;font-size:8.8px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;border-top:1.5px solid #0f172a;border-bottom:1.5px solid #0f172a;text-align:left;white-space:nowrap}
       tbody tr{background:#ffffff}
       tbody td{background:#ffffff;padding:6px 6px;border-bottom:1px solid #cbd5e1;vertical-align:middle;color:#0f172a}
+      tbody tr.group-header td{background:#f1f5f9 !important;border-top:1.5px solid #334155;border-bottom:1px solid #94a3b8;padding:7px 8px;page-break-after:avoid}
+      .fam-dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:middle}
+      .fam-title{font-size:10px;font-weight:800;text-transform:uppercase;letter-spacing:.5px;color:#0f172a;vertical-align:middle}
+      .fam-count{margin-left:6px;font-size:9px;font-weight:600;color:#475569;vertical-align:middle}
+      tbody tr.group-subtotal td{background:#f8fafc !important;border-top:1px solid #94a3b8;border-bottom:1.5px solid #64748b;padding:6px 6px;font-weight:700;font-size:9.8px;color:#0f172a;white-space:nowrap}
       tfoot td{background:#ffffff;padding:8px 6px;font-weight:700;color:#0f172a;border-top:1.5px solid #0f172a;border-bottom:1.5px solid #0f172a;white-space:nowrap}
 
       .prod-name{font-weight:600;color:#0f172a}
@@ -626,7 +782,7 @@ export function StockPage({ products, priceTypes = [], currency, companyName, on
         <div>
           ${companyName ? `<div class="company">${esc(companyName)}</div>` : ''}
           <div class="doc-title">${esc(docTitle)}</div>
-          <div class="doc-sub">Point de vente : <b>${esc(locLabel)}</b> · Filtre : <b>${esc(filterLabel)}</b>${search.trim() ? ` · Recherche : « ${esc(search.trim())} »` : ''}</div>
+          <div class="doc-sub">Point de vente : <b>${esc(locLabel)}</b> · Filtre : <b>${esc(filterLabel)}</b>${familyFilterLabel ? ` · Famille : <b>${esc(familyFilterLabel)}</b>` : ''}${search.trim() ? ` · Recherche : « ${esc(search.trim())} »` : ''}</div>
         </div>
         <div class="doc-meta">
           <div>Édité le <b>${esc(now)}</b></div>
@@ -756,9 +912,9 @@ export function StockPage({ products, priceTypes = [], currency, companyName, on
           >
             <option value="all">Toutes les boutiques</option>
             {locations.map(l => {
-              const c = locRefCounts.find(rc => rc.locationId === l.id);
+              const count = locRefCountById.get(l.id);
               return (
-                <option key={l.id} value={l.id}>{l.name}{c ? ` (${c.count})` : ''}</option>
+                <option key={l.id} value={l.id}>{l.name}{count != null ? ` (${count})` : ''}</option>
               );
             })}
           </select>
@@ -822,6 +978,24 @@ export function StockPage({ products, priceTypes = [], currency, companyName, on
                 {label}
               </button>
             ))}
+            {(familyOptions.length > 0 || unassignedActiveCount > 0) && (
+              <select
+                value={familyFilter}
+                onChange={e => setFamilyFilter(e.target.value)}
+                className="rounded-full border border-gray-200 bg-white px-3 py-1 text-xs font-semibold text-gray-700 outline-none focus:border-blue-500 transition max-w-[220px]"
+                aria-label="Filtrer par famille"
+              >
+                <option value="all">Toutes les familles</option>
+                {familyOptions.map(f => (
+                  <option key={f.id} value={f.id}>
+                    {f.name} ({f.count})
+                  </option>
+                ))}
+                {unassignedActiveCount > 0 && (
+                  <option value="__none">Sans famille ({unassignedActiveCount})</option>
+                )}
+              </select>
+            )}
             <div className="ml-auto flex items-center gap-2 flex-wrap">
               <button
                 onClick={() => void handleExportStockPdf()}
@@ -856,7 +1030,7 @@ export function StockPage({ products, priceTypes = [], currency, companyName, on
                   type="text"
                   value={search}
                   onChange={e => setSearch(e.target.value)}
-                  placeholder="Rechercher un article…"
+                  placeholder="Article, réf., code-barres, famille…"
                   className="w-44 rounded-full border border-gray-200 bg-white py-1.5 pl-8 pr-3 text-xs text-gray-800 outline-none focus:border-blue-500 transition sm:w-56"
                 />
               </div>
@@ -873,24 +1047,35 @@ export function StockPage({ products, priceTypes = [], currency, companyName, on
               <table className="w-full min-w-[740px] text-sm">
                 <thead>
                   <tr className="border-b border-gray-200 bg-gray-50">
-                    {['Article', 'Poids', 'Référence', 'Stock actuel', 'Seuil alerte', 'Prix vente', ...(showPurchasePrice ? ['Prix achat', 'Valeur stock', 'CA potentiel', 'Marge'] : []), 'État', ''].map((h, idx) => (
+                    {['Article', 'Famille', 'Poids', 'Référence', 'Stock actuel', 'Seuil alerte', 'Prix vente', ...(showPurchasePrice ? ['Prix achat', 'Valeur stock', 'CA potentiel', 'Marge'] : []), 'État', ''].map((h, idx) => (
                       <th key={h || `col-${idx}`} className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-gray-400 first:pl-5">{h}</th>
                     ))}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-200">
-                  {filtered.map(p => {
+                  {pagedFiltered.map(p => {
                     const isOut = p.track_stock && p.stock_quantity <= 0;
                     const isLow = p.track_stock && p.stock_quantity > 0 && p.stock_quantity <= p.stock_min;
                     const stockVal = p.stock_quantity * p.purchase_price;
                     const caPotentiel = p.track_stock ? p.stock_quantity * p.price : 0;
                     const marge = p.price > 0 && p.purchase_price > 0 ? p.price - p.purchase_price : 0;
                     const margePct = p.price > 0 && p.purchase_price > 0 ? ((p.price - p.purchase_price) / p.price) * 100 : 0;
+                    const famInfo = p.family_id ? familyMap.get(p.family_id) : undefined;
                     return (
                       <tr key={p.id} className="group bg-white hover:bg-gray-100/50">
                         <td className="px-4 py-3 pl-5">
                           <p className="font-semibold text-gray-800">{p.name}</p>
                           <p className="text-xs text-gray-400">{p.unit}</p>
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          {famInfo ? (
+                            <span className="inline-flex items-center gap-1.5 text-xs text-gray-600">
+                              <span className="h-2 w-2 rounded-full shrink-0" style={{ backgroundColor: famInfo.color }} />
+                              {famInfo.name}
+                            </span>
+                          ) : (
+                            <span className="text-xs text-gray-300">—</span>
+                          )}
                         </td>
                         <td className="px-4 py-3 tabular-nums text-gray-600 whitespace-nowrap">
                           {p.weight != null && Number(p.weight) > 0 ? `${fmtQty(Number(p.weight))} kg` : <span className="text-gray-300">—</span>}
@@ -922,7 +1107,7 @@ export function StockPage({ products, priceTypes = [], currency, companyName, on
                                 .map(pr => {
                                   const locId = pr.location_id ?? pr.price_type?.location_id ?? null;
                                   const locLabel = !isViewingSpecificLocation && locId
-                                    ? locations?.find(l => l.id === locId)?.name
+                                    ? locationNameById.get(locId)
                                     : null;
                                   return (
                                     <span
@@ -998,6 +1183,52 @@ export function StockPage({ products, priceTypes = [], currency, companyName, on
               </div>
             )}
           </div>
+
+          {!crossLoading && filtered.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-gray-200 bg-white px-4 py-2.5 text-xs text-gray-600">
+              <div className="flex items-center gap-2">
+                <span>
+                  Affichage{' '}
+                  <b>{pageSize > 0 ? `${(safePage - 1) * pageSize + 1}–${Math.min(safePage * pageSize, filtered.length)}` : `1–${filtered.length}`}</b>
+                  {' '}sur <b>{filtered.length}</b> article{filtered.length > 1 ? 's' : ''}
+                </span>
+                <select
+                  value={pageSize}
+                  onChange={e => setPageSize(Number(e.target.value))}
+                  className="rounded-md border border-gray-200 bg-gray-50 px-2 py-1 text-xs text-gray-700 outline-none focus:border-blue-500"
+                  aria-label="Articles par page"
+                >
+                  <option value={50}>50 / page</option>
+                  <option value={100}>100 / page</option>
+                  <option value={250}>250 / page</option>
+                  <option value={0}>Tous</option>
+                </select>
+              </div>
+              {pageSize > 0 && totalPages > 1 && (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setPage(p => Math.max(1, p - 1))}
+                    disabled={safePage <= 1}
+                    className="inline-flex items-center gap-1 rounded-md border border-gray-200 bg-white px-2.5 py-1 font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-40"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" /> Précédent
+                  </button>
+                  <span className="px-2 tabular-nums">
+                    Page <b>{safePage}</b> / {totalPages}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setPage(p => Math.min(totalPages, p + 1))}
+                    disabled={safePage >= totalPages}
+                    className="inline-flex items-center gap-1 rounded-md border border-gray-200 bg-white px-2.5 py-1 font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-40"
+                  >
+                    Suivant <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </>
       )}
 

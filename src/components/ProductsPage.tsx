@@ -2,6 +2,7 @@ import { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import {
   Search, PlusCircle, Pencil, Trash2, ToggleLeft, ToggleRight,
   Layers, Package, FolderOpen, Tag, Upload, MapPin, X, Plus, Truck, Image as ImageIcon, Loader2, AlertTriangle, Barcode,
+  ChevronLeft, ChevronRight,
 } from 'lucide-react';
 import type { Product, ProductFamily, PriceType, SalesLocation, Supplier } from '../types';
 import type { useProductFamilies } from '../hooks/useProductFamilies';
@@ -15,13 +16,15 @@ import { translateError } from '../lib/translateError';
 import { supabase } from '../lib/supabase';
 import { isPriceTypeForLocation } from '../lib/priceTypeLocations';
 import { connectQzTray, getDirectPrintConfig, listOsPrinters, probeLocalBridge } from '../lib/directPrint';
+import { isAppOnline } from '../lib/offlineMode';
 
 interface ProductsPageProps {
   products: Product[];
   families: ProductFamily[];
   priceTypes: PriceType[];
   suppliers: Supplier[];
-  onSave: (payload: Omit<Product, 'id' | 'created_at' | 'family' | 'prices' | 'suppliers'>, id?: string) => Promise<string>;
+  onSave: (payload: Omit<Product, 'id' | 'created_at' | 'family' | 'prices' | 'suppliers'>, id?: string, options?: { skipRefetch?: boolean }) => Promise<string>;
+  onRefreshProduct?: (productId: string) => Promise<void>;
   onSavePrices: ReturnType<typeof usePriceTypes>['saveProductPrices'];
   onRemove: (id: string) => Promise<void>;
   onSaveFamily: ReturnType<typeof useProductFamilies>['saveFamily'];
@@ -32,7 +35,7 @@ interface ProductsPageProps {
     onProgress?: (current: number, total: number) => void,
   ) => Promise<{ created: number; updated: number; familiesCreated: number }>;
   onFetchProductLocations: (productId: string) => Promise<{ location_id: string; price: number | null; stock_quantity: number; stock_min: number }[]>;
-  onSaveProductLocations: (productId: string, entries: { location_id: string; price: number; stock_quantity: number; stock_min: number }[], removedLocationIds: string[]) => Promise<void>;
+  onSaveProductLocations: (productId: string, entries: { location_id: string; price: number; stock_quantity: number; stock_min: number }[], removedLocationIds: string[], options?: { skipRefetch?: boolean }) => Promise<void>;
   onFetchLocationProductPrices: (productId: string) => Promise<{ location_id: string; price_type_id: string; price: number }[]>;
   onSaveLocationProductPrices: (productId: string, entries: { location_id: string; price_type_id: string; price: number }[], removedIds: string[], cleanupGlobal?: boolean) => Promise<void>;
   onFetchProductSuppliers: ReturnType<typeof useProducts>['fetchProductSuppliers'];
@@ -65,16 +68,17 @@ interface ProductFormProps {
   locationId?: string | null;
   locations: SalesLocation[];
   onFetchProductLocations: (productId: string) => Promise<{ location_id: string; price: number | null; stock_quantity: number; stock_min: number }[]>;
-  onSaveProductLocations: (productId: string, entries: { location_id: string; price: number; stock_quantity: number; stock_min: number }[], removedLocationIds: string[]) => Promise<void>;
+  onSaveProductLocations: (productId: string, entries: { location_id: string; price: number; stock_quantity: number; stock_min: number }[], removedLocationIds: string[], options?: { skipRefetch?: boolean }) => Promise<void>;
   onFetchLocationProductPrices: (productId: string) => Promise<{ location_id: string; price_type_id: string; price: number }[]>;
   onSaveLocationProductPrices: (productId: string, entries: { location_id: string; price_type_id: string; price: number }[], removedIds: string[], cleanupGlobal?: boolean) => Promise<void>;
   onFetchProductSuppliers: (productId: string) => Promise<{ product_id: string; supplier_id: string; is_default: boolean; supply_price: number | null; supply_unit: string | null }[]>;
-  onSaveProductSuppliers: (productId: string, entries: { supplier_id: string; is_default: boolean; supply_price: number | null; supply_unit: string | null }[]) => Promise<void>;
+  onSaveProductSuppliers: (productId: string, entries: { supplier_id: string; is_default: boolean; supply_price: number | null; supply_unit: string | null }[], options?: { skipRefetch?: boolean }) => Promise<void>;
   knownUnits: string[];
   customUnits: string[];
   onAddUnit: (name: string) => Promise<void>;
   onRemoveUnit: (name: string) => Promise<void>;
-  onSubmit: (d: Omit<Product, 'id' | 'created_at' | 'family' | 'prices' | 'suppliers'>) => Promise<string>;
+  onSubmit: (d: Omit<Product, 'id' | 'created_at' | 'family' | 'prices' | 'suppliers'>, options?: { skipRefetch?: boolean }) => Promise<string>;
+  onAfterSave?: (productId: string) => Promise<void>;
   onSavePrices: (productId: string, prices: { price_type_id: string; price: number }[], removedTypeIds?: string[]) => Promise<void>;
   onClose: () => void;
 }
@@ -87,7 +91,7 @@ interface LocationEntry {
   stock_min: string;
 }
 
-function ProductForm({ initial, existingProducts, currency, families, priceTypes, suppliers, locationId, locations, knownUnits, customUnits, onAddUnit, onRemoveUnit, onFetchProductLocations, onSaveProductLocations, onFetchLocationProductPrices, onSaveLocationProductPrices, onFetchProductSuppliers, onSaveProductSuppliers, onSubmit, onSavePrices, onClose }: ProductFormProps) {
+function ProductForm({ initial, existingProducts, currency, families, priceTypes, suppliers, locationId, locations, knownUnits, customUnits, onAddUnit, onRemoveUnit, onFetchProductLocations, onSaveProductLocations, onFetchLocationProductPrices, onSaveLocationProductPrices, onFetchProductSuppliers, onSaveProductSuppliers, onSubmit, onAfterSave, onSavePrices, onClose }: ProductFormProps) {
   const [form, setForm] = useState({
     name: initial?.name ?? '',
     reference: initial?.reference ?? '',
@@ -127,7 +131,7 @@ function ProductForm({ initial, existingProducts, currency, families, priceTypes
       setDupBarcodeWarning(null);
     }
 
-    if (!navigator.onLine) return;
+    if (!isAppOnline()) return;
     setDupChecking(true);
     try {
       const trimmedRef = reference.trim();
@@ -354,13 +358,13 @@ function ProductForm({ initial, existingProducts, currency, families, priceTypes
         active: form.active,
         family_id: form.family_id || null,
         photo_url: photoUrl,
-      });
+      }, { skipRefetch: true });
 
       const basePrice = parseFloat(form.price) || 0;
       const baseStockQty = parseFloat(form.stock_quantity) || 0;
       const baseStockMin = parseFloat(form.stock_min) || 0;
 
-      // Save suppliers first so the final price save triggers the last definitive product refresh
+      // Batch related writes with skipRefetch, then refresh only this single product once
       const supplierEntries: { supplier_id: string; is_default: boolean; supply_price: number | null; supply_unit: string | null }[] = [];
       for (const s of suppliers) {
         const e = productSuppliers[s.id];
@@ -374,7 +378,7 @@ function ProductForm({ initial, existingProducts, currency, families, priceTypes
         }
       }
       if (supplierEntries.length > 0 || (initial?.id && Object.keys(productSuppliers).length > 0)) {
-        await onSaveProductSuppliers(productId, supplierEntries);
+        await onSaveProductSuppliers(productId, supplierEntries, { skipRefetch: true });
       }
 
       if (showMultiLocation) {
@@ -394,7 +398,7 @@ function ProductForm({ initial, existingProducts, currency, families, priceTypes
             removed.push(l.id);
           }
         }
-        if (entries.length || removed.length) await onSaveProductLocations(productId, entries, removed);
+        if (entries.length || removed.length) await onSaveProductLocations(productId, entries, removed, { skipRefetch: true });
 
         if (entries.length > 0) {
           // Save per-location specific price types for enabled boutiques
@@ -452,7 +456,7 @@ function ProductForm({ initial, existingProducts, currency, families, priceTypes
         }
       } else if (targetSingleLocation) {
         const singleLocId = targetSingleLocation.id;
-        if (!locationId && navigator.onLine) {
+        if (!locationId && isAppOnline()) {
           await onSaveProductLocations(
             productId,
             [{
@@ -462,6 +466,7 @@ function ProductForm({ initial, existingProducts, currency, families, priceTypes
               stock_min: baseStockMin,
             }],
             [],
+            { skipRefetch: true },
           );
         }
         const lpEntries: { location_id: string; price_type_id: string; price: number }[] = [];
@@ -495,6 +500,10 @@ function ProductForm({ initial, existingProducts, currency, families, priceTypes
         if (priceRows.length > 0 || removedTypeIds.length > 0) {
           await onSavePrices(productId, priceRows, removedTypeIds);
         }
+      }
+
+      if (onAfterSave) {
+        await onAfterSave(productId);
       }
 
       onClose();
@@ -1150,18 +1159,24 @@ function FamilyForm({ initial, families, onSubmit, onClose }: {
 type Tab = 'catalogue' | 'familles';
 type NavSel = 'all' | string | 'uncategorized';
 
-export function ProductsPage({ products, families, priceTypes, suppliers, onSave, onSavePrices, onRemove, onSaveFamily, onRemoveFamily, onBulkImport, onFetchProductLocations, onSaveProductLocations, onFetchLocationProductPrices, onSaveLocationProductPrices, onFetchProductSuppliers, onSaveProductSuppliers, currency, locationId, locations, tenantId }: ProductsPageProps) {
+export function ProductsPage({ products, families, priceTypes, suppliers, onSave, onRefreshProduct, onSavePrices, onRemove, onSaveFamily, onRemoveFamily, onBulkImport, onFetchProductLocations, onSaveProductLocations, onFetchLocationProductPrices, onSaveLocationProductPrices, onFetchProductSuppliers, onSaveProductSuppliers, currency, locationId, locations, tenantId }: ProductsPageProps) {
   const [showImport, setShowImport] = useState(false);
   const [tab, setTab] = useState<Tab>('catalogue');
   const [query, setQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [navSel, setNavSel] = useState<NavSel>('all');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(100);
   const searchRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const t = setTimeout(() => setDebouncedQuery(query.trim()), 200);
     return () => clearTimeout(t);
   }, [query]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [debouncedQuery, navSel, pageSize]);
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
@@ -1214,7 +1229,29 @@ export function ProductsPage({ products, families, priceTypes, suppliers, onSave
     return matches.map(x => x.p);
   }, [products, debouncedQuery, navSel]);
 
-  const unassignedCount = products.filter(p => !p.family_id).length;
+  const { familyCounts, unassignedCount } = useMemo(() => {
+    const counts = new Map<string, number>();
+    let unassigned = 0;
+    for (const p of products) {
+      if (!p.family_id) unassigned++;
+      else counts.set(p.family_id, (counts.get(p.family_id) ?? 0) + 1);
+    }
+    return { familyCounts: counts, unassignedCount: unassigned };
+  }, [products]);
+
+  const locationNameById = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const l of locations ?? []) m.set(l.id, l.name);
+    return m;
+  }, [locations]);
+
+  const totalPages = pageSize > 0 ? Math.max(1, Math.ceil(filtered.length / pageSize)) : 1;
+  const safePage = Math.min(page, totalPages);
+  const pagedProducts = useMemo(() => {
+    if (pageSize <= 0) return filtered;
+    const start = (safePage - 1) * pageSize;
+    return filtered.slice(start, start + pageSize);
+  }, [filtered, safePage, pageSize]);
 
   return (
     <div className="space-y-5">
@@ -1260,7 +1297,7 @@ export function ProductsPage({ products, families, priceTypes, suppliers, onSave
               <NavItem key={f.id}
                 icon={<span className="h-3 w-3 rounded-full shrink-0" style={{ backgroundColor: f.color }} />}
                 label={f.name}
-                count={products.filter(p => p.family_id === f.id).length}
+                count={familyCounts.get(f.id) ?? 0}
                 active={navSel === f.id}
                 onClick={() => setNavSel(f.id)}
               />
@@ -1306,7 +1343,7 @@ export function ProductsPage({ products, families, priceTypes, suppliers, onSave
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-200">
-                    {filtered.map(p => {
+                    {pagedProducts.map(p => {
                       const lowStock = p.track_stock && p.stock_quantity <= p.stock_min;
                       const fam = p.family;
                       return (
@@ -1327,7 +1364,7 @@ export function ProductsPage({ products, families, priceTypes, suppliers, onSave
                           <td className="px-4 py-3 max-w-[180px]">
                             <div className="flex items-center gap-2.5">
                               {p.photo_url ? (
-                                <img src={p.photo_url} alt="" className="h-9 w-9 rounded-lg object-cover border border-gray-200 shrink-0" />
+                                <img src={p.photo_url} alt="" loading="lazy" decoding="async" className="h-9 w-9 rounded-lg object-cover border border-gray-200 shrink-0" />
                               ) : (
                                 <div className="h-9 w-9 rounded-lg bg-gray-100 flex items-center justify-center shrink-0">
                                   <ImageIcon className="h-4 w-4 text-gray-300" />
@@ -1373,7 +1410,7 @@ export function ProductsPage({ products, families, priceTypes, suppliers, onSave
                                   {visiblePrices.map(pr => {
                                     const badgeLocId = pr.location_id ?? pr.price_type?.location_id ?? null;
                                     const badgeLocName = !locationId && badgeLocId
-                                      ? locations?.find(l => l.id === badgeLocId)?.name ?? null
+                                      ? locationNameById.get(badgeLocId) ?? null
                                       : null;
                                     return (
                                       <span
@@ -1429,6 +1466,52 @@ export function ProductsPage({ products, families, priceTypes, suppliers, onSave
                 </table>
               )}
             </div>
+
+            {filtered.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-gray-200 bg-white px-4 py-2.5 text-xs text-gray-600">
+                <div className="flex items-center gap-2">
+                  <span>
+                    Affichage{' '}
+                    <b>{pageSize > 0 ? `${(safePage - 1) * pageSize + 1}–${Math.min(safePage * pageSize, filtered.length)}` : `1–${filtered.length}`}</b>
+                    {' '}sur <b>{filtered.length}</b> article{filtered.length > 1 ? 's' : ''}
+                  </span>
+                  <select
+                    value={pageSize}
+                    onChange={e => setPageSize(Number(e.target.value))}
+                    className="rounded-md border border-gray-200 bg-gray-50 px-2 py-1 text-xs text-gray-700 outline-none focus:border-blue-500"
+                    aria-label="Articles par page"
+                  >
+                    <option value={50}>50 / page</option>
+                    <option value={100}>100 / page</option>
+                    <option value={250}>250 / page</option>
+                    <option value={0}>Tous</option>
+                  </select>
+                </div>
+                {pageSize > 0 && totalPages > 1 && (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setPage(p => Math.max(1, p - 1))}
+                      disabled={safePage <= 1}
+                      className="inline-flex items-center gap-1 rounded-md border border-gray-200 bg-white px-2.5 py-1 font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-40"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" /> Précédent
+                    </button>
+                    <span className="px-2 tabular-nums">
+                      Page <b>{safePage}</b> / {totalPages}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setPage(p => Math.min(totalPages, p + 1))}
+                      disabled={safePage >= totalPages}
+                      className="inline-flex items-center gap-1 rounded-md border border-gray-200 bg-white px-2.5 py-1 font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-40"
+                    >
+                      Suivant <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1450,7 +1533,7 @@ export function ProductsPage({ products, families, priceTypes, suppliers, onSave
           ) : (
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {families.map(f => {
-                const count = products.filter(p => p.family_id === f.id).length;
+                const count = familyCounts.get(f.id) ?? 0;
                 return (
                   <div key={f.id} className="group rounded-xl border border-gray-200 bg-white p-4 flex items-center gap-3">
                     <div className="h-10 w-10 rounded-full shrink-0 flex items-center justify-center" style={{ backgroundColor: f.color + '22' }}>
@@ -1505,7 +1588,8 @@ export function ProductsPage({ products, families, priceTypes, suppliers, onSave
             onSaveLocationProductPrices={onSaveLocationProductPrices}
             onFetchProductSuppliers={onFetchProductSuppliers}
             onSaveProductSuppliers={onSaveProductSuppliers}
-            onSubmit={d => onSave(d, editing === 'new' ? undefined : (editing as Product).id)}
+            onSubmit={(d, opts) => onSave(d, editing === 'new' ? undefined : (editing as Product).id, opts)}
+            onAfterSave={onRefreshProduct}
             onSavePrices={onSavePrices}
             onClose={() => setEditing(null)}
           />

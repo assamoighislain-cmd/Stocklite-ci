@@ -120,43 +120,102 @@ export function useProducts(locationId?: string | null, tenantId?: string | null
 
       if (locationId) {
         const PAGE = 1000;
-        let allProducts: Product[] = [];
-        let from = 0;
-        while (true) {
-          let prodQ = supabase.from('products').select('*').order('name');
-          if (tenantId) prodQ = prodQ.eq('tenant_id', tenantId);
-          const res = await prodQ.range(from, from + PAGE - 1);
-          if (res.error) throw res.error;
-          allProducts.push(...(res.data as Product[]));
-          if (res.data.length < PAGE) break;
-          from += PAGE;
-        }
+        const fetchAllProductsPaged = async (): Promise<Product[]> => {
+          const rows: Product[] = [];
+          let from = 0;
+          while (true) {
+            let prodQ = supabase.from('products').select('*').order('name');
+            if (tenantId) prodQ = prodQ.eq('tenant_id', tenantId);
+            const res = await prodQ.range(from, from + PAGE - 1);
+            if (res.error) throw res.error;
+            rows.push(...(res.data as Product[]));
+            if (res.data.length < PAGE) break;
+            from += PAGE;
+          }
+          return rows;
+        };
 
-        // Fetch location_stock for the selected depot
-        const lsMap = new Map<string, { stock_quantity: number; stock_min: number; price: number | null }>();
-        {
+        const fetchAllLocStockPaged = async () => {
+          const map = new Map<string, { stock_quantity: number; stock_min: number; price: number | null }>();
           let lsFrom = 0;
-          const lsPage = 1000;
           while (true) {
             const lsRes = await supabase
               .from('location_stock')
               .select('product_id, stock_quantity, stock_min, price')
               .eq('location_id', locationId)
-              .range(lsFrom, lsFrom + lsPage - 1);
+              .range(lsFrom, lsFrom + PAGE - 1);
             if (lsRes.error) throw lsRes.error;
             for (const row of (lsRes.data ?? []) as Record<string, unknown>[]) {
-              lsMap.set(row.product_id as string, {
+              map.set(row.product_id as string, {
                 stock_quantity: row.stock_quantity as number,
                 stock_min: row.stock_min as number,
                 price: row.price as number | null,
               });
             }
-            if ((lsRes.data ?? []).length < lsPage) break;
-            lsFrom += lsPage;
+            if ((lsRes.data ?? []).length < PAGE) break;
+            lsFrom += PAGE;
           }
-        }
+          return map;
+        };
 
-        allProducts = allProducts
+        const fetchAllSuppliersPaged = async () => {
+          const map = new Map<string, ProductSupplier[]>();
+          let psFrom = 0;
+          while (true) {
+            const { data: psPage } = await supabase.from('product_suppliers')
+              .select('product_id, supplier_id, is_default, supply_price, supply_unit, supplier:id(name, phone, email)')
+              .order('is_default', { ascending: false })
+              .range(psFrom, psFrom + PAGE - 1);
+            if (!psPage || psPage.length === 0) break;
+            for (const ps of psPage as Record<string, unknown>[]) {
+              const pid = ps.product_id as string;
+              if (!map.has(pid)) map.set(pid, []);
+              const supplier = ps.supplier as { id: string; name: string; phone: string; email: string } | null;
+              map.get(pid)!.push({
+                product_id: pid,
+                supplier_id: ps.supplier_id as string,
+                is_default: ps.is_default as boolean,
+                supply_price: ps.supply_price != null ? Number(ps.supply_price) : null,
+                supply_unit: (ps.supply_unit as string | null) ?? null,
+                supplier: supplier ? { id: supplier.id, name: supplier.name, phone: supplier.phone, email: supplier.email } : undefined,
+              });
+            }
+            if (psPage.length < PAGE) break;
+            psFrom += PAGE;
+          }
+          return map;
+        };
+
+        const fetchAllLocPricesPaged = async () => {
+          const map = new Map<string, Map<string, number>>();
+          let lpFrom = 0;
+          while (true) {
+            const { data: lpptData, error: lpErr } = await supabase
+              .from('location_product_price_types')
+              .select('product_id, location_id, price_type_id, price')
+              .eq('location_id', locationId)
+              .range(lpFrom, lpFrom + PAGE - 1);
+            if (lpErr || !lpptData || lpptData.length === 0) break;
+            for (const lp of lpptData as Record<string, unknown>[]) {
+              const pid = lp.product_id as string;
+              let inner = map.get(pid);
+              if (!inner) { inner = new Map(); map.set(pid, inner); }
+              inner.set(lp.price_type_id as string, Number(lp.price));
+            }
+            if (lpptData.length < PAGE) break;
+            lpFrom += PAGE;
+          }
+          return map;
+        };
+
+        const [rawProducts, lsMap, psMap, locPriceMap] = await Promise.all([
+          fetchAllProductsPaged(),
+          fetchAllLocStockPaged(),
+          fetchAllSuppliersPaged(),
+          fetchAllLocPricesPaged(),
+        ]);
+
+        let allProducts = rawProducts
           .filter(p => lsMap.has(p.id))
           .map(p => {
             const ls = lsMap.get(p.id)!;
@@ -171,65 +230,31 @@ export function useProducts(locationId?: string | null, tenantId?: string | null
             };
           });
 
-        const psMap = new Map<string, ProductSupplier[]>();
-        {
-          let psFrom = 0;
-          const psPageSize = 1000;
-          while (true) {
-            const { data: psPage } = await supabase.from('product_suppliers')
-              .select('product_id, supplier_id, is_default, supply_price, supply_unit, supplier:id(name, phone, email)')
-              .order('is_default', { ascending: false })
-              .range(psFrom, psFrom + psPageSize - 1);
-            if (!psPage || psPage.length === 0) break;
-            for (const ps of psPage as Record<string, unknown>[]) {
-              const pid = ps.product_id as string;
-              if (!psMap.has(pid)) psMap.set(pid, []);
-              const supplier = ps.supplier as { id: string; name: string; phone: string; email: string } | null;
-              psMap.get(pid)!.push({
-                product_id: pid,
-                supplier_id: ps.supplier_id as string,
-                is_default: ps.is_default as boolean,
-                supply_price: ps.supply_price != null ? Number(ps.supply_price) : null,
-                supply_unit: (ps.supply_unit as string | null) ?? null,
-                supplier: supplier ? { id: supplier.id, name: supplier.name, phone: supplier.phone, email: supplier.email } : undefined,
-              });
-            }
-            if (psPage.length < psPageSize) break;
-            psFrom += psPageSize;
-          }
-        }
-
-        // Per-location price type overrides scoped to current location's products
-        const prodIds = allProducts.map(p => p.id);
-        const locPriceMap = new Map<string, Map<string, number>>();
-        const CHUNK = 200;
-        for (let i = 0; i < prodIds.length; i += CHUNK) {
-          const chunkIds = prodIds.slice(i, i + CHUNK);
-          const { data: lpptData } = await supabase
-            .from('location_product_price_types')
-            .select('product_id, location_id, price_type_id, price')
-            .eq('location_id', locationId)
-            .in('product_id', chunkIds);
-          for (const lp of (lpptData ?? []) as Record<string, unknown>[]) {
-            const pid = lp.product_id as string;
-            let inner = locPriceMap.get(pid);
-            if (!inner) { inner = new Map(); locPriceMap.set(pid, inner); }
-            inner.set(lp.price_type_id as string, Number(lp.price));
-          }
-        }
-
-        // Global price type prices (legacy fallback only when this location has no explicit rows for the product)
+        // Legacy global price_types fallback ONLY for products without explicit location price rows
+        const missingLocPriceIds = allProducts.filter(p => !locPriceMap.has(p.id)).map(p => p.id);
         const globalPriceMap = new Map<string, Map<string, number>>();
-        for (let i = 0; i < prodIds.length; i += CHUNK) {
-          const chunkIds = prodIds.slice(i, i + CHUNK);
-          const { data: pptPage } = await supabase
-            .from('product_price_types')
-            .select('product_id, price_type_id, price')
-            .in('product_id', chunkIds);
-          for (const pt of (pptPage ?? []) as Record<string, unknown>[]) {
-            let inner = globalPriceMap.get(pt.product_id as string);
-            if (!inner) { inner = new Map(); globalPriceMap.set(pt.product_id as string, inner); }
-            inner.set(pt.price_type_id as string, Number(pt.price));
+        const CHUNK = 400;
+        const chunks: string[][] = [];
+        for (let i = 0; i < missingLocPriceIds.length; i += CHUNK) {
+          chunks.push(missingLocPriceIds.slice(i, i + CHUNK));
+        }
+        const CONCURRENCY = 4;
+        for (let i = 0; i < chunks.length; i += CONCURRENCY) {
+          const batch = chunks.slice(i, i + CONCURRENCY);
+          const results = await Promise.all(
+            batch.map(chunkIds =>
+              supabase
+                .from('product_price_types')
+                .select('product_id, price_type_id, price')
+                .in('product_id', chunkIds),
+            ),
+          );
+          for (const { data: pptPage } of results) {
+            for (const pt of (pptPage ?? []) as Record<string, unknown>[]) {
+              let inner = globalPriceMap.get(pt.product_id as string);
+              if (!inner) { inner = new Map(); globalPriceMap.set(pt.product_id as string, inner); }
+              inner.set(pt.price_type_id as string, Number(pt.price));
+            }
           }
         }
 
@@ -275,43 +300,37 @@ export function useProducts(locationId?: string | null, tenantId?: string | null
         return;
       }
 
-      // No location selected — load full tenant catalog
-      let allProducts: Product[] = [];
+      // No location selected — load full tenant catalog (parallelized)
       const pageSize = 1000;
-      let from = 0;
-      while (true) {
-        let prodQ = supabase.from('products').select('*').order('name');
-        if (tenantId) prodQ = prodQ.eq('tenant_id', tenantId);
-        const res = await prodQ.range(from, from + pageSize - 1);
-        if (res.error) {
-          const cached = await getCachedProducts<Product>();
-          if (seq === fetchSeqRef.current) {
-            setProducts(cached);
-            setLoading(false);
-          }
-          return;
+      const fetchAllProductsNoLoc = async (): Promise<Product[] | null> => {
+        const rows: Product[] = [];
+        let from = 0;
+        while (true) {
+          let prodQ = supabase.from('products').select('*').order('name');
+          if (tenantId) prodQ = prodQ.eq('tenant_id', tenantId);
+          const res = await prodQ.range(from, from + pageSize - 1);
+          if (res.error) return null;
+          rows.push(...(res.data as Product[]));
+          if (res.data.length < pageSize) break;
+          from += pageSize;
         }
-        allProducts.push(...(res.data as Product[]));
-        if (res.data.length < pageSize) break;
-        from += pageSize;
-      }
+        return rows;
+      };
 
-      // Fetch product-supplier links
-      const psMap = new Map<string, ProductSupplier[]>();
-      {
+      const fetchAllSuppliersNoLoc = async () => {
+        const map = new Map<string, ProductSupplier[]>();
         let psFrom = 0;
-        const psPageSize = 1000;
         while (true) {
           const { data: psPage } = await supabase.from('product_suppliers')
             .select('product_id, supplier_id, is_default, supply_price, supply_unit, supplier:id(name, phone, email)')
             .order('is_default', { ascending: false })
-            .range(psFrom, psFrom + psPageSize - 1);
+            .range(psFrom, psFrom + pageSize - 1);
           if (!psPage || psPage.length === 0) break;
           for (const ps of psPage as Record<string, unknown>[]) {
             const pid = ps.product_id as string;
-            if (!psMap.has(pid)) psMap.set(pid, []);
+            if (!map.has(pid)) map.set(pid, []);
             const supplier = ps.supplier as { id: string; name: string; phone: string; email: string } | null;
-            psMap.get(pid)!.push({
+            map.get(pid)!.push({
               product_id: pid,
               supplier_id: ps.supplier_id as string,
               is_default: ps.is_default as boolean,
@@ -320,44 +339,74 @@ export function useProducts(locationId?: string | null, tenantId?: string | null
               supplier: supplier ? { id: supplier.id, name: supplier.name, phone: supplier.phone, email: supplier.email } : undefined,
             });
           }
-          if (psPage.length < psPageSize) break;
-          psFrom += psPageSize;
+          if (psPage.length < pageSize) break;
+          psFrom += pageSize;
         }
+        return map;
+      };
+
+      const [rawProductsNoLoc, psMap] = await Promise.all([
+        fetchAllProductsNoLoc(),
+        fetchAllSuppliersNoLoc(),
+      ]);
+
+      if (!rawProductsNoLoc) {
+        const cached = await getCachedProducts<Product>();
+        if (seq === fetchSeqRef.current) {
+          setProducts(cached);
+          setLoading(false);
+        }
+        return;
       }
 
-      // Fetch per-location product_price_types + global fallback scoped to current catalog products
+      let allProducts = rawProductsNoLoc;
       const prodIds = allProducts.map(p => p.id);
-      const CHUNK = 200;
-      const allLocPriceMap = new Map<string, { location_id: string; price_type_id: string; price: number }[]>();
+      const CHUNK = 400;
+      const chunks: string[][] = [];
       for (let i = 0; i < prodIds.length; i += CHUNK) {
-        const chunkIds = prodIds.slice(i, i + CHUNK);
-        const { data: lpPage } = await supabase
-          .from('location_product_price_types')
-          .select('product_id, location_id, price_type_id, price')
-          .in('product_id', chunkIds);
-        for (const lp of (lpPage ?? []) as Record<string, unknown>[]) {
-          const pid = lp.product_id as string;
-          if (!allLocPriceMap.has(pid)) allLocPriceMap.set(pid, []);
-          allLocPriceMap.get(pid)!.push({
-            location_id: lp.location_id as string,
-            price_type_id: lp.price_type_id as string,
-            price: Number(lp.price),
-          });
-        }
+        chunks.push(prodIds.slice(i, i + CHUNK));
       }
 
-      // Fetch global product_price_types scoped to current catalog products
+      const allLocPriceMap = new Map<string, { location_id: string; price_type_id: string; price: number }[]>();
       const globalPriceMap = new Map<string, Map<string, number>>();
-      for (let i = 0; i < prodIds.length; i += CHUNK) {
-        const chunkIds = prodIds.slice(i, i + CHUNK);
-        const { data: pptPage } = await supabase
-          .from('product_price_types')
-          .select('product_id, price_type_id, price')
-          .in('product_id', chunkIds);
-        for (const pt of (pptPage ?? []) as Record<string, unknown>[]) {
-          let inner = globalPriceMap.get(pt.product_id as string);
-          if (!inner) { inner = new Map(); globalPriceMap.set(pt.product_id as string, inner); }
-          inner.set(pt.price_type_id as string, Number(pt.price));
+      const CONCURRENCY = 4;
+      for (let i = 0; i < chunks.length; i += CONCURRENCY) {
+        const batch = chunks.slice(i, i + CONCURRENCY);
+        const [lpResults, pptResults] = await Promise.all([
+          Promise.all(
+            batch.map(chunkIds =>
+              supabase
+                .from('location_product_price_types')
+                .select('product_id, location_id, price_type_id, price')
+                .in('product_id', chunkIds),
+            ),
+          ),
+          Promise.all(
+            batch.map(chunkIds =>
+              supabase
+                .from('product_price_types')
+                .select('product_id, price_type_id, price')
+                .in('product_id', chunkIds),
+            ),
+          ),
+        ]);
+        for (const { data: lpPage } of lpResults) {
+          for (const lp of (lpPage ?? []) as Record<string, unknown>[]) {
+            const pid = lp.product_id as string;
+            if (!allLocPriceMap.has(pid)) allLocPriceMap.set(pid, []);
+            allLocPriceMap.get(pid)!.push({
+              location_id: lp.location_id as string,
+              price_type_id: lp.price_type_id as string,
+              price: Number(lp.price),
+            });
+          }
+        }
+        for (const { data: pptPage } of pptResults) {
+          for (const pt of (pptPage ?? []) as Record<string, unknown>[]) {
+            let inner = globalPriceMap.get(pt.product_id as string);
+            if (!inner) { inner = new Map(); globalPriceMap.set(pt.product_id as string, inner); }
+            inner.set(pt.price_type_id as string, Number(pt.price));
+          }
         }
       }
 
@@ -433,7 +482,166 @@ export function useProducts(locationId?: string | null, tenantId?: string | null
 
   useEffect(() => { void fetch(); }, [fetch]);
 
-  async function save(payload: Omit<Product, 'id' | 'created_at' | 'family' | 'prices' | 'suppliers'>, id?: string): Promise<string> {
+  /** Fast single-product refresh (1 parallel round-trip) to avoid reloading thousands of products after saving one item. */
+  const refreshProduct = useCallback(async (productId: string): Promise<void> => {
+    if (!isAppOnline()) return;
+    try {
+      const localWeights = getLocalWeights();
+      const localBarcodes = getLocalBarcodes();
+
+      const [prodRes, lsRes, psRes, lpRes, gptRes, famsRes, ptsRes] = await Promise.all([
+        supabase.from('products').select('*').eq('id', productId).maybeSingle(),
+        locationId
+          ? supabase.from('location_stock').select('stock_quantity, stock_min, price').eq('product_id', productId).eq('location_id', locationId).maybeSingle()
+          : Promise.resolve({ data: null }),
+        supabase.from('product_suppliers')
+          .select('product_id, supplier_id, is_default, supply_price, supply_unit, supplier:id(name, phone, email)')
+          .eq('product_id', productId)
+          .order('is_default', { ascending: false }),
+        locationId
+          ? supabase.from('location_product_price_types').select('product_id, location_id, price_type_id, price').eq('product_id', productId).eq('location_id', locationId)
+          : supabase.from('location_product_price_types').select('product_id, location_id, price_type_id, price').eq('product_id', productId),
+        supabase.from('product_price_types').select('product_id, price_type_id, price').eq('product_id', productId),
+        tenantId
+          ? supabase.from('product_families').select('*').eq('tenant_id', tenantId)
+          : supabase.from('product_families').select('*'),
+        tenantId
+          ? supabase.from('price_types').select('*').eq('tenant_id', tenantId).order('sort_order')
+          : supabase.from('price_types').select('*').order('sort_order'),
+      ]);
+
+      const raw = prodRes.data as Product | null;
+      if (!raw) {
+        await removeCachedProduct(productId).catch(() => {});
+        setProducts(prev => prev.filter(p => p.id !== productId));
+        return;
+      }
+
+      if (locationId && !lsRes.data) {
+        await removeCachedProduct(productId).catch(() => {});
+        setProducts(prev => prev.filter(p => p.id !== productId));
+        return;
+      }
+
+      const famMap = new Map<string, import('../types').ProductFamily>();
+      for (const f of (famsRes.data ?? []) as import('../types').ProductFamily[]) {
+        famMap.set(f.id, f);
+      }
+      const ptMap = new Map<string, import('../types').PriceType>();
+      for (const rawPt of (ptsRes.data ?? []) as import('../types').PriceType[]) {
+        const normName = (rawPt.name ?? '').trim().toLowerCase();
+        if (normName === 'prix mini' || normName === 'prix maxi') continue;
+        const pt = enrichPriceTypeWithLocation(rawPt);
+        ptMap.set(pt.id, pt);
+      }
+
+      const suppliersList: ProductSupplier[] = ((psRes.data ?? []) as Record<string, unknown>[]).map(ps => {
+        const supplier = ps.supplier as { id: string; name: string; phone: string; email: string } | null;
+        return {
+          product_id: productId,
+          supplier_id: ps.supplier_id as string,
+          is_default: ps.is_default as boolean,
+          supply_price: ps.supply_price != null ? Number(ps.supply_price) : null,
+          supply_unit: (ps.supply_unit as string | null) ?? null,
+          supplier: supplier ? { id: supplier.id, name: supplier.name, phone: supplier.phone, email: supplier.email } : undefined,
+        };
+      });
+
+      const prices: import('../types').ProductPriceType[] = [];
+      const lpRows = (lpRes.data ?? []) as { product_id: string; location_id: string; price_type_id: string; price: number }[];
+      const gptRows = (gptRes.data ?? []) as { product_id: string; price_type_id: string; price: number }[];
+
+      if (locationId) {
+        const lpMap = new Map<string, number>();
+        for (const r of lpRows) lpMap.set(r.price_type_id, Number(r.price));
+        const hasExplicitLocRows = lpMap.size > 0;
+        const gptMap = new Map<string, number>();
+        if (!hasExplicitLocRows) {
+          for (const r of gptRows) gptMap.set(r.price_type_id, Number(r.price));
+        }
+        const allPtIds = new Set<string>([...gptMap.keys(), ...lpMap.keys()]);
+        for (const ptId of allPtIds) {
+          const ptObj = ptMap.get(ptId);
+          if (!ptObj || !isPriceTypeForLocation(ptObj, locationId)) continue;
+          const finalPrice = lpMap.get(ptId) ?? gptMap.get(ptId) ?? 0;
+          if (finalPrice <= 0) continue;
+          prices.push({
+            id: `${productId}_${locationId}_${ptId}`,
+            product_id: productId,
+            location_id: locationId,
+            price_type_id: ptId,
+            price_type: ptObj,
+            price: finalPrice,
+            created_at: '',
+          });
+        }
+      } else {
+        const coveredLocations = new Set<string>();
+        for (const entry of lpRows) {
+          coveredLocations.add(entry.location_id);
+          const ptObj = ptMap.get(entry.price_type_id);
+          const prVal = Number(entry.price);
+          if (!ptObj || prVal <= 0 || !isPriceTypeForLocation(ptObj, entry.location_id)) continue;
+          prices.push({
+            id: `${productId}_${entry.location_id}_${entry.price_type_id}`,
+            product_id: productId,
+            location_id: entry.location_id,
+            price_type_id: entry.price_type_id,
+            price_type: ptObj,
+            price: prVal,
+            created_at: '',
+          });
+        }
+        for (const entry of gptRows) {
+          const ptObj = ptMap.get(entry.price_type_id);
+          const prVal = Number(entry.price);
+          if (!ptObj || prVal <= 0) continue;
+          const shouldIncludeGlobal =
+            lpRows.length === 0 ||
+            (ptObj.location_id != null && !coveredLocations.has(ptObj.location_id));
+          if (!shouldIncludeGlobal) continue;
+          prices.push({
+            id: `${productId}_${entry.price_type_id}`,
+            product_id: productId,
+            location_id: ptObj.location_id ?? null,
+            price_type_id: entry.price_type_id,
+            price_type: ptObj,
+            price: prVal,
+            created_at: '',
+          });
+        }
+      }
+      prices.sort((a, b) => (a.price_type?.sort_order ?? 0) - (b.price_type?.sort_order ?? 0));
+
+      const lsData = lsRes.data as { stock_quantity: number; stock_min: number; price: number | null } | null;
+      const updatedProd: Product = {
+        ...raw,
+        family: raw.family_id ? famMap.get(raw.family_id) : raw.family,
+        barcode: resolveProductBarcode(raw, localBarcodes),
+        weight: raw.weight != null ? Number(raw.weight) : (localWeights[raw.id] ?? null),
+        stock_quantity: lsData ? lsData.stock_quantity : raw.stock_quantity,
+        stock_min: lsData ? lsData.stock_min : raw.stock_min,
+        price: lsData && lsData.price != null && Number(lsData.price) > 0 ? lsData.price : raw.price,
+        suppliers: suppliersList,
+        prices,
+      };
+
+      setProducts(prev => {
+        const exists = prev.some(p => p.id === productId);
+        const next = exists ? prev.map(p => (p.id === productId ? updatedProd : p)) : [...prev, updatedProd];
+        return next.sort((a, b) => a.name.localeCompare(b.name));
+      });
+      await cacheProductLocally(updatedProd);
+    } catch {
+      // Fallback silently; caller can refetch if needed
+    }
+  }, [locationId, tenantId]);
+
+  async function save(
+    payload: Omit<Product, 'id' | 'created_at' | 'family' | 'prices' | 'suppliers'>,
+    id?: string,
+    options?: { skipRefetch?: boolean },
+  ): Promise<string> {
     const { stock_quantity, stock_min, price, weight, barcode, ...globalPayload } = payload;
     const normalizedWeight = weight != null && !isNaN(Number(weight)) && Number(weight) > 0 ? Number(weight) : null;
     const normalizedBarcode = barcode != null && String(barcode).trim() !== '' ? String(barcode).trim() : null;
@@ -490,7 +698,7 @@ export function useProducts(locationId?: string | null, tenantId?: string | null
       return recordId;
     };
 
-    if (!navigator.onLine) {
+    if (!isAppOnline()) {
       return enqueueOfflineProduct();
     }
 
@@ -640,7 +848,9 @@ export function useProducts(locationId?: string | null, tenantId?: string | null
     }
 
     broadcastTabSync({ type: 'data-mutated', domains: ['products'], timestamp: Date.now() });
-    await fetch();
+    if (!options?.skipRefetch) {
+      await refreshProduct(recordId);
+    }
     return recordId;
   }
 
@@ -651,8 +861,8 @@ export function useProducts(locationId?: string | null, tenantId?: string | null
     setLocalWeight(id, null);
     setLocalBarcode(id, null);
     await removeCachedProduct(id).catch(() => {});
+    setProducts(prev => prev.filter(p => p.id !== id));
     broadcastTabSync({ type: 'data-mutated', domains: ['products'], timestamp: Date.now() });
-    await fetch();
   }
 
   async function bulkImport(
@@ -817,9 +1027,10 @@ export function useProducts(locationId?: string | null, tenantId?: string | null
   async function saveProductLocations(
     productId: string,
     entries: { location_id: string; price: number; stock_quantity: number; stock_min: number }[],
-    removedLocationIds: string[]
+    removedLocationIds: string[],
+    options?: { skipRefetch?: boolean },
   ): Promise<void> {
-    if (!navigator.onLine) throw new Error('Modification du stock par boutique impossible hors ligne — reconnectez-vous.');
+    if (!isAppOnline()) throw new Error('Modification du stock par boutique impossible hors ligne — reconnectez-vous.');
     await ensureValidSession();
     const tenantField = tenantId ? { tenant_id: tenantId } : {};
     const now = new Date().toISOString();
@@ -831,25 +1042,31 @@ export function useProducts(locationId?: string | null, tenantId?: string | null
       ((existingRows ?? []) as { id: string; location_id: string }[]).map(r => [r.location_id, r.id]),
     );
 
-    for (const e of entries) {
-      const lsId = existingIdByLoc.get(e.location_id) ?? `${productId}_${e.location_id}`;
-      const { error } = await supabase.from('location_stock').upsert({
-        id: lsId, product_id: productId, location_id: e.location_id,
-        stock_quantity: e.stock_quantity, stock_min: e.stock_min,
-        price: e.price, updated_at: now,
+    if (entries.length > 0) {
+      const upsertRows = entries.map(e => ({
+        id: existingIdByLoc.get(e.location_id) ?? `${productId}_${e.location_id}`,
+        product_id: productId,
+        location_id: e.location_id,
+        stock_quantity: e.stock_quantity,
+        stock_min: e.stock_min,
+        price: e.price,
+        updated_at: now,
         ...tenantField,
-      }, { onConflict: 'product_id,location_id' });
+      }));
+      const { error } = await supabase.from('location_stock').upsert(upsertRows, { onConflict: 'product_id,location_id' });
       if (error) throw new Error(translateError(error.message));
     }
-    for (const locId of removedLocationIds) {
+    if (removedLocationIds.length > 0) {
       const { error } = await supabase
         .from('location_stock')
         .delete()
         .eq('product_id', productId)
-        .eq('location_id', locId);
+        .in('location_id', removedLocationIds);
       if (error) throw new Error(translateError(error.message));
     }
-    await fetch();
+    if (!options?.skipRefetch) {
+      await refreshProduct(productId);
+    }
   }
 
   async function fetchProductSuppliers(productId: string): Promise<ProductSupplier[]> {
@@ -873,12 +1090,16 @@ export function useProducts(locationId?: string | null, tenantId?: string | null
   async function saveProductSuppliers(
     productId: string,
     entries: { supplier_id: string; is_default: boolean; supply_price: number | null; supply_unit: string | null }[],
+    options?: { skipRefetch?: boolean },
   ): Promise<void> {
-    if (!navigator.onLine) throw new Error('Modification des fournisseurs impossible hors ligne — reconnectez-vous.');
+    if (!isAppOnline()) throw new Error('Modification des fournisseurs impossible hors ligne — reconnectez-vous.');
     await ensureValidSession();
     const tenantField = tenantId ? { tenant_id: tenantId } : {};
     await supabase.from('product_suppliers').delete().eq('product_id', productId);
-    if (entries.length === 0) { await fetch(); return; }
+    if (entries.length === 0) {
+      if (!options?.skipRefetch) await refreshProduct(productId);
+      return;
+    }
     const rows = entries.map(e => ({
       product_id: productId,
       supplier_id: e.supplier_id,
@@ -889,8 +1110,10 @@ export function useProducts(locationId?: string | null, tenantId?: string | null
     }));
     const { error } = await supabase.from('product_suppliers').upsert(rows, { onConflict: 'product_id,supplier_id' });
     if (error) throw new Error(translateError(error.message));
-    await fetch();
+    if (!options?.skipRefetch) {
+      await refreshProduct(productId);
+    }
   }
 
-  return { products, loading, save, remove, bulkImport, refetch: fetch, fetchProductLocations, saveProductLocations, fetchProductSuppliers, saveProductSuppliers };
+  return { products, loading, save, remove, bulkImport, refetch: fetch, refreshProduct, fetchProductLocations, saveProductLocations, fetchProductSuppliers, saveProductSuppliers };
 }

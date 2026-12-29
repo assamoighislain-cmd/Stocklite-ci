@@ -213,7 +213,7 @@ function AppShell({
   const { invoices, loading: invLoading, fetchOne, create, update, applyPayment, remove: removeInvoice, createCreditNote, refetch: refetchInvoices, returnInvoiceItems } = useInvoices(activeLocationId, effectiveTenantId, isAuditeurFne);
   const { orders, fetchOne: fetchOneOrder, create: createOrder, update: updateOrder, remove: removeOrder, removeItem: removeOrderItem, convertToCashReceipt, markItemsPrinted, refetch: refetchOrders } = useOrders(activeLocationId, effectiveTenantId);
   const { customers, loading: custLoading, save: saveCustomer, remove: removeCustomer, refetch: refetchCustomers, fetchContacts, saveContact, removeContact } = useCustomers(activeLocationId, effectiveTenantId);
-  const { products, save: saveProduct, remove: removeProduct, bulkImport, refetch: refetchProducts, fetchProductLocations, saveProductLocations, fetchProductSuppliers, saveProductSuppliers } = useProducts(activeLocationId, effectiveTenantId);
+  const { products, save: saveProduct, remove: removeProduct, bulkImport, refetch: refetchProducts, refreshProduct, fetchProductLocations, saveProductLocations, fetchProductSuppliers, saveProductSuppliers } = useProducts(activeLocationId, effectiveTenantId);
   const { families, refetch: refetchFamilies, saveFamily, removeFamily } = useProductFamilies(effectiveTenantId);
   const { settings, refetch: refetchSettings, save: saveSettings } = useSettings(effectiveTenantId);
   const { contracts: salesContracts } = useSalesContracts(effectiveTenantId);
@@ -540,6 +540,7 @@ function AppShell({
         return (
           <StockPage
             products={products}
+            families={families}
             priceTypes={priceTypes}
             currency={currency}
             companyName={settings?.name}
@@ -825,10 +826,8 @@ function AppShell({
             priceTypes={priceTypes}
             suppliers={appSuppliers}
             onSave={saveProduct}
-            onSavePrices={async (productId, prices, removedTypeIds) => {
-              await saveProductPrices(productId, prices, removedTypeIds);
-              await refetchProducts();
-            }}
+            onRefreshProduct={refreshProduct}
+            onSavePrices={saveProductPrices}
             onRemove={removeProduct}
             onSaveFamily={saveFamily}
             onRemoveFamily={removeFamily}
@@ -840,10 +839,7 @@ function AppShell({
             onFetchProductLocations={fetchProductLocations}
             onSaveProductLocations={saveProductLocations}
             onFetchLocationProductPrices={fetchLocationProductPrices}
-            onSaveLocationProductPrices={async (productId, entries, removedIds, cleanupGlobal) => {
-              await saveLocationProductPrices(productId, entries, removedIds, cleanupGlobal);
-              await refetchProducts();
-            }}
+            onSaveLocationProductPrices={saveLocationProductPrices}
             onFetchProductSuppliers={fetchProductSuppliers}
             onSaveProductSuppliers={saveProductSuppliers}
             currency={currency}

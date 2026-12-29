@@ -236,25 +236,28 @@ export function usePriceTypes(tenantId?: string | null) {
     const resolvedTid = await resolveTenantForProduct(productId);
     const tenantField = resolvedTid ? { tenant_id: resolvedTid } : {};
     const now = new Date().toISOString();
-    for (const p of prices) {
-      if (p.price < 0) continue;
-      const { error } = await supabase.from('product_price_types').upsert({
+    const upsertRows = prices
+      .filter(p => p.price >= 0)
+      .map(p => ({
         product_id: productId,
         price_type_id: p.price_type_id,
         price: p.price,
         updated_at: now,
         ...tenantField,
-      }, { onConflict: 'product_id,price_type_id' });
+      }));
+    if (upsertRows.length > 0) {
+      const { error } = await supabase
+        .from('product_price_types')
+        .upsert(upsertRows, { onConflict: 'product_id,price_type_id' });
       if (error) throw new Error(translateError(error.message));
     }
     if (removedTypeIds && removedTypeIds.length > 0) {
-      for (const ptId of removedTypeIds) {
-        const { error } = await supabase.from('product_price_types')
-          .delete()
-          .eq('product_id', productId)
-          .eq('price_type_id', ptId);
-        if (error) throw new Error(translateError(error.message));
-      }
+      const { error } = await supabase
+        .from('product_price_types')
+        .delete()
+        .eq('product_id', productId)
+        .in('price_type_id', removedTypeIds);
+      if (error) throw new Error(translateError(error.message));
     }
     broadcastTabSync({ type: 'data-mutated', domains: ['products'], timestamp: Date.now() });
   }
@@ -298,18 +301,21 @@ export function usePriceTypes(tenantId?: string | null) {
         existingIdByKey.set(`${row.location_id}_${row.price_type_id}`, row.id);
       }
 
-      for (const e of entries) {
-        if (e.price < 0) continue;
-        const id = existingIdByKey.get(`${e.location_id}_${e.price_type_id}`) ?? `${productId}_${e.location_id}_${e.price_type_id}`;
-        const { error } = await supabase.from('location_product_price_types').upsert({
-          id,
+      const upsertRows = entries
+        .filter(e => e.price >= 0)
+        .map(e => ({
+          id: existingIdByKey.get(`${e.location_id}_${e.price_type_id}`) ?? `${productId}_${e.location_id}_${e.price_type_id}`,
           product_id: productId,
           location_id: e.location_id,
           price_type_id: e.price_type_id,
           price: e.price,
           updated_at: now,
           ...tenantField,
-        }, { onConflict: 'product_id,location_id,price_type_id' });
+        }));
+      if (upsertRows.length > 0) {
+        const { error } = await supabase
+          .from('location_product_price_types')
+          .upsert(upsertRows, { onConflict: 'product_id,location_id,price_type_id' });
         if (error) throw new Error(translateError(error.message));
       }
     }
