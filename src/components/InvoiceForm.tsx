@@ -1,5 +1,5 @@
-import { useState, useEffect, useCallback } from 'react';
-import { ArrowLeft, Plus, Trash2, Save, PackagePlus, X, WifiOff } from 'lucide-react';
+import { useState, useEffect, useCallback, useRef } from 'react';
+import { ArrowLeft, Plus, Trash2, Save, PackagePlus, X, WifiOff, AlertCircle } from 'lucide-react';
 import type { Customer, CustomerContact, Product, ProductFamily, PriceType } from '../types';
 import type { CreateInvoiceInput, LineItemInput } from '../hooks/useInvoices';
 import type { Route } from '../App';
@@ -129,10 +129,25 @@ export function InvoiceForm({
   const [rows, setRows] = useState<Row[]>([{ key: uid(), product_id: null, description: '', quantity: '1', unit_price: '', discount: '' }]);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
+  const [errSeq, setErrSeq] = useState(0);
+  const errRef = useRef<HTMLDivElement>(null);
   const [loadingEdit, setLoadingEdit] = useState(!!editId);
   const [showQuickCreate, setShowQuickCreate] = useState(false);
   const [quickTargetKey, setQuickTargetKey] = useState<string | null>(null);
   const isOnline = useOnlineStatus();
+
+  const showError = useCallback((message: string) => {
+    setErr(message);
+    setErrSeq(s => s + 1);
+  }, []);
+
+  useEffect(() => {
+    if (!err) return;
+    const id = requestAnimationFrame(() => {
+      errRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+    return () => cancelAnimationFrame(id);
+  }, [err, errSeq]);
 
   const loadEdit = useCallback(async () => {
     if (!editId || !fetchOne) return;
@@ -319,12 +334,12 @@ export function InvoiceForm({
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
     setErr('');
-    if (!customerId) { setErr('Sélectionnez un client.'); return; }
+    if (!customerId) { showError('Sélectionnez un client.'); return; }
     const invLocationId = selectedLocationId || locationId || (locations && locations.length === 1 ? locations[0].id : null);
-    if ((locations?.length ?? 0) > 0 && !invLocationId) { setErr('Sélectionnez une boutique.'); return; }
+    if ((locations?.length ?? 0) > 0 && !invLocationId) { showError('Sélectionnez une boutique.'); return; }
     const items = buildItems();
-    if (items.length === 0 || items.every(i => !i.description)) { setErr('Ajoutez au moins une ligne.'); return; }
-    if (items.some(i => i.description && i.unit_price < 0)) { setErr('Prix unitaire invalide.'); return; }
+    if (items.length === 0 || items.every(i => !i.description)) { showError('Ajoutez au moins une ligne.'); return; }
+    if (items.some(i => i.description && i.unit_price < 0)) { showError('Prix unitaire invalide.'); return; }
 
     for (const r of rows) {
       if (!r.description.trim() || !r.product_id) continue;
@@ -346,11 +361,11 @@ export function InvoiceForm({
 
       if (effectiveEntered < minPrice - PRICE_EPS) {
         if (options.length > 1) {
-          setErr(
+          showError(
             `Prix refusé pour « ${p.name} » : ${fmtPrice(effectiveEntered)} est inférieur à tous les types de prix (${formatSalePriceSummary(options)}). Minimum autorisé : ${fmtPrice(minPrice)}.`,
           );
         } else {
-          setErr(
+          showError(
             `Prix refusé pour « ${p.name} » : ${fmtPrice(effectiveEntered)} saisi (minimum autorisé : ${fmtPrice(minPrice)}).`,
           );
         }
@@ -359,11 +374,11 @@ export function InvoiceForm({
 
       if (discount > 0 && qty > 0 && netUnitPrice < minPrice - PRICE_EPS) {
         if (options.length > 1) {
-          setErr(
+          showError(
             `Remise trop élevée pour « ${p.name} » : le prix net unitaire (${fmtPrice(netUnitPrice)}) est inférieur à tous les types de prix (${formatSalePriceSummary(options)}). Minimum autorisé : ${fmtPrice(minPrice)}.`,
           );
         } else {
-          setErr(
+          showError(
             `Remise trop élevée pour « ${p.name} » : le prix net unitaire (${fmtPrice(netUnitPrice)}) est inférieur au minimum autorisé (${fmtPrice(minPrice)}).`,
           );
         }
@@ -390,7 +405,7 @@ export function InvoiceForm({
         onNavigate({ page: 'invoice-detail', id: inv.id });
       }
     } catch (e) {
-      setErr(e instanceof Error ? translateError(e.message) : 'Erreur lors de l\'enregistrement');
+      showError(e instanceof Error ? translateError(e.message) : 'Erreur lors de l\'enregistrement');
       setSaving(false);
     }
   }
@@ -399,6 +414,24 @@ export function InvoiceForm({
 
   return (
     <>
+    {err && (
+      <div
+        role="alert"
+        aria-live="assertive"
+        className="fixed top-4 left-1/2 z-[100] flex w-[min(92vw,680px)] -translate-x-1/2 items-start gap-3 rounded-xl border border-red-700 bg-red-600 px-4 py-3 text-sm font-medium text-white shadow-2xl ring-4 ring-red-100"
+      >
+        <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-white" />
+        <span className="flex-1 leading-snug">{err}</span>
+        <button
+          type="button"
+          onClick={() => setErr('')}
+          className="rounded-lg p-1 text-red-100 transition hover:bg-red-700 hover:text-white"
+          aria-label="Fermer l'alerte"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+    )}
     <form onSubmit={handleSave} className="space-y-5">
       {/* Header */}
       <div className="flex items-center gap-3">
@@ -752,7 +785,24 @@ export function InvoiceForm({
         </div>
       </div>
 
-      {err && <p className="rounded-lg bg-red-950/50 px-4 py-3 text-sm text-red-400 ring-1 ring-red-900">{err}</p>}
+      {err && (
+        <div
+          ref={errRef}
+          role="alert"
+          className="flex items-start gap-2.5 rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm font-medium text-red-800 shadow-sm"
+        >
+          <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-red-600" />
+          <span className="flex-1 leading-snug">{err}</span>
+          <button
+            type="button"
+            onClick={() => setErr('')}
+            className="rounded p-0.5 text-red-500 transition hover:bg-red-100 hover:text-red-700"
+            aria-label="Fermer l'alerte"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
 
       <div className="flex justify-end gap-3 pb-4">
         <button type="button" onClick={() => onNavigate({ page: 'invoices' })} className="rounded-lg border border-gray-300 px-5 py-2.5 text-sm font-medium text-gray-700 hover:bg-gray-100">

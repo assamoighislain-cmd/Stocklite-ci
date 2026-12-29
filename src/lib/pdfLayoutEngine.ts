@@ -112,7 +112,7 @@ export function exportStockReportPdf(opts: StockReportPdfOptions): void {
   const pageHeight = doc.internal.pageSize.getHeight();
   const marginX = 10;
   const marginTop = 11;
-  const marginBottom = 13;
+  const marginBottom = 14;
   const usableWidth = pageWidth - marginX * 2;
 
   const docTitle = isCommercial ? 'État commercial du stock' : 'État du stock';
@@ -616,6 +616,10 @@ export function exportStockReportPdf(opts: StockReportPdfOptions): void {
   doc.setTextColor(100, 116, 139);
   doc.text(pdfSafe(`Montants exprimés en ${safeCurrency}.`), marginX, y - 0.8);
 
+  // Track actual bottom Y in case a bundler/version doesn't populate doc.lastAutoTable.finalY
+  let fallbackFinalY = y + 20;
+  let fallbackLastPage = 1;
+
   // ── Render Table via jspdf-autotable ───────────────────────────
   autoTable(doc, {
     startY: y + 0.5,
@@ -653,49 +657,97 @@ export function exportStockReportPdf(opts: StockReportPdfOptions): void {
       }
     },
     didDrawCell(data) {
-      if (data.section === 'body' && data.column.index === 0) {
-        const rgb = groupDotColors.get(data.row.index);
-        if (rgb) {
-          doc.setFillColor(rgb[0], rgb[1], rgb[2]);
-          doc.circle(data.cell.x + 2.8, data.cell.y + data.cell.height / 2, 1.05, 'F');
+      if (data.section === 'body') {
+        const currentPage = doc.getNumberOfPages();
+        const cellBottom = data.cell.y + data.cell.height;
+        if (currentPage > fallbackLastPage || (currentPage === fallbackLastPage && cellBottom > fallbackFinalY)) {
+          fallbackLastPage = currentPage;
+          fallbackFinalY = cellBottom;
+        }
+        if (data.column.index === 0) {
+          const rgb = groupDotColors.get(data.row.index);
+          if (rgb) {
+            doc.setFillColor(rgb[0], rgb[1], rgb[2]);
+            doc.circle(data.cell.x + 2.8, data.cell.y + data.cell.height / 2, 1.05, 'F');
+          }
         }
       }
     },
   });
 
-  // ── Signature Boxes ────────────────────────────────────────────
-  const lastTableY = (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? y + 20;
-  let sigY = lastTableY + 7;
-  const sigBoxHeight = 18;
+  // ── Signature Boxes (crisp, high-contrast, always on last page) ─
+  const totalPagesAfterTable = doc.getNumberOfPages();
+  doc.setPage(totalPagesAfterTable);
+  const autoFinalY = (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY;
+  const lastTableY = typeof autoFinalY === 'number' && autoFinalY > 0 ? autoFinalY : fallbackFinalY;
+  let sigY = lastTableY + 8;
+  const sigBoxHeight = 24;
+  let sigOnFreshPage = false;
   if (sigY + sigBoxHeight > pageHeight - marginBottom) {
     doc.addPage();
-    sigY = marginTop + 4;
+    sigY = marginTop + 10;
+    sigOnFreshPage = true;
   }
-  const sigTitles = isCommercial
+
+  if (sigOnFreshPage) {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text(pdfSafe(`VALIDATION ET SIGNATURES - ${docTitle.toUpperCase()}`), marginX, marginTop + 4);
+    doc.setDrawColor(15, 23, 42);
+    doc.setLineWidth(0.35);
+    doc.line(marginX, marginTop + 6, pageWidth - marginX, marginTop + 6);
+  }
+
+  const sigTitles: { title: string; highlight?: boolean }[] = isCommercial
     ? [
-        'Établi par (Magasinier)',
-        'Signature du commercial',
-        'Contrôlé par (Responsable)',
+        { title: 'Établi par (Magasinier)' },
+        { title: 'Signature du commercial', highlight: true },
+        { title: 'Contrôlé par (Responsable)' },
       ]
     : [
-        'Établi par (Magasinier / Gestionnaire)',
-        'Contrôlé et validé par (Responsable)',
+        { title: 'Établi par (Magasinier / Gestionnaire)' },
+        { title: 'Contrôlé et validé par (Responsable)' },
       ];
   const sigGap = isCommercial ? 5 : 8;
   const sigWidth = (usableWidth - sigGap * (sigTitles.length - 1)) / sigTitles.length;
-  sigTitles.forEach((title, i) => {
+  sigTitles.forEach((box, i) => {
     const sx = marginX + i * (sigWidth + sigGap);
-    doc.setDrawColor(203, 213, 225);
-    doc.setLineWidth(0.25);
-    doc.rect(sx, sigY, sigWidth, sigBoxHeight);
+    if (box.highlight) {
+      doc.setFillColor(248, 250, 252);
+      doc.setDrawColor(15, 23, 42);
+      doc.setLineWidth(0.55);
+      doc.rect(sx, sigY, sigWidth, sigBoxHeight, 'FD');
+    } else {
+      doc.setFillColor(255, 255, 255);
+      doc.setDrawColor(71, 85, 105);
+      doc.setLineWidth(0.4);
+      doc.rect(sx, sigY, sigWidth, sigBoxHeight, 'FD');
+    }
+    // Header divider line inside box
+    doc.setDrawColor(box.highlight ? 148 : 203, box.highlight ? 163 : 213, box.highlight ? 184 : 225);
+    doc.setLineWidth(0.2);
+    doc.line(sx, sigY + 6.8, sx + sigWidth, sigY + 6.8);
+
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(isCommercial ? 6.4 : 6.8);
-    doc.setTextColor(51, 65, 85);
-    doc.text(pdfSafe(title).toUpperCase(), sx + 2.8, sigY + 4.5);
+    doc.setFontSize(isCommercial ? 7.1 : 7.4);
+    doc.setTextColor(15, 23, 42);
+    doc.text(pdfSafe(box.title).toUpperCase(), sx + sigWidth / 2, sigY + 4.7, {
+      align: 'center',
+      maxWidth: sigWidth - 4,
+    });
+
+    // Subtle handwritten signature guide line
+    doc.setDrawColor(148, 163, 184);
+    doc.setLineWidth(0.2);
+    doc.line(sx + 4, sigY + sigBoxHeight - 5.2, sx + sigWidth - 4, sigY + sigBoxHeight - 5.2);
+
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(6.2);
-    doc.setTextColor(100, 116, 139);
-    doc.text('Nom, date et signature :', sx + 2.8, sigY + sigBoxHeight - 3);
+    doc.setFontSize(6.3);
+    doc.setTextColor(71, 85, 105);
+    doc.text('Nom, date et signature', sx + sigWidth / 2, sigY + sigBoxHeight - 2, {
+      align: 'center',
+    });
   });
 
   // ── Running Footer on Every Page ───────────────────────────────
@@ -712,7 +764,11 @@ export function exportStockReportPdf(opts: StockReportPdfOptions): void {
     doc.setFontSize(6.8);
     doc.setTextColor(100, 116, 139);
     doc.text(footerLeft, marginX, pageHeight - 5.8);
-    doc.text(`Page ${p} / ${pageCount}`, pageWidth - marginX, pageHeight - 5.8, { align: 'right' });
+    const rightLabel =
+      isCommercial && pageCount > 1 && p < pageCount
+        ? pdfSafe(`Page ${p} / ${pageCount}  -  Signatures p. ${pageCount}`)
+        : `Page ${p} / ${pageCount}`;
+    doc.text(rightLabel, pageWidth - marginX, pageHeight - 5.8, { align: 'right' });
   }
 
   doc.save(filename);

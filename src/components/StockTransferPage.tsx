@@ -6,6 +6,7 @@ import { fmtQty } from '../lib/format';
 import { translateError } from '../lib/translateError';
 import { wrapDocument, printInIframe } from '../lib/printEngine';
 import { exportHtmlToPdf } from '../lib/pdf';
+import { supabase } from '../lib/supabase';
 
 interface Props {
   products: Product[];
@@ -32,10 +33,20 @@ function fmtDate(d: string) {
   return new Intl.DateTimeFormat('fr-FR', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(d));
 }
 
-function SearchableProductSelect({ products, value, onChange }: {
+function SearchableProductSelect({
+  products,
+  value,
+  onChange,
+  stockMap,
+  stockLoading,
+  hasSourceLocation,
+}: {
   products: Product[];
   value: string;
   onChange: (id: string) => void;
+  stockMap?: Map<string, number>;
+  stockLoading?: boolean;
+  hasSourceLocation?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -73,8 +84,16 @@ function SearchableProductSelect({ products, value, onChange }: {
         onClick={() => setOpen(o => !o)}
         className="flex w-full items-center justify-between gap-2 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2.5 text-sm text-gray-700 outline-none focus:border-blue-500 focus:bg-white transition"
       >
-        <span className={selected ? 'text-gray-800' : 'text-gray-400'}>
-          {selected ? `${selected.name} (${selected.unit})` : 'Rechercher un article…'}
+        <span className={selected ? 'text-gray-800 truncate' : 'text-gray-400'}>
+          {selected
+            ? `${selected.name} (${selected.unit})${
+                hasSourceLocation
+                  ? stockLoading
+                    ? ' — Stock…'
+                    : ` — Stock : ${fmtQty(stockMap?.get(selected.id) ?? 0)}`
+                  : ''
+              }`
+            : 'Rechercher un article…'}
         </span>
         {selected ? (
           <span className="flex items-center gap-1 shrink-0">
@@ -109,22 +128,40 @@ function SearchableProductSelect({ products, value, onChange }: {
             {filtered.length === 0 ? (
               <p className="px-3 py-4 text-center text-xs text-gray-400">Aucun article trouvé</p>
             ) : (
-              filtered.map(p => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => { onChange(p.id); setOpen(false); }}
-                  className={`flex w-full items-center justify-between px-3 py-2 text-sm transition hover:bg-blue-50 ${
-                    p.id === value ? 'bg-blue-50 text-blue-700' : 'text-gray-700'
-                  }`}
-                >
-                  <span className="truncate">{p.name}</span>
-                  <span className="flex items-center gap-2 shrink-0">
-                    <span className="text-[11px] text-gray-400">{p.unit}</span>
-                    {p.id === value && <Check className="h-3.5 w-3.5 text-blue-500" />}
-                  </span>
-                </button>
-              ))
+              filtered.map(p => {
+                const avail = hasSourceLocation ? (stockMap?.get(p.id) ?? 0) : null;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => { onChange(p.id); setOpen(false); }}
+                    className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-sm transition hover:bg-blue-50 ${
+                      p.id === value ? 'bg-blue-50 text-blue-700' : 'text-gray-700'
+                    }`}
+                  >
+                    <span className="truncate">{p.name}</span>
+                    <span className="flex items-center gap-2 shrink-0">
+                      {hasSourceLocation && (
+                        stockLoading ? (
+                          <span className="text-[11px] text-gray-400">Stock…</span>
+                        ) : (
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
+                              (avail ?? 0) > 0
+                                ? 'bg-emerald-50 text-emerald-700'
+                                : 'bg-red-50 text-red-600'
+                            }`}
+                          >
+                            {fmtQty(avail ?? 0)} {p.unit}
+                          </span>
+                        )
+                      )}
+                      {!hasSourceLocation && <span className="text-[11px] text-gray-400">{p.unit}</span>}
+                      {p.id === value && <Check className="h-3.5 w-3.5 text-blue-500" />}
+                    </span>
+                  </button>
+                );
+              })
             )}
           </div>
         </div>
@@ -158,9 +195,56 @@ export default function StockTransferPage({
   const [error, setError] = useState<string | null>(null);
   const [validatingId, setValidatingId] = useState<string | null>(null);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const [sourceStockMap, setSourceStockMap] = useState<Map<string, number>>(new Map());
+  const [sourceStockLoading, setSourceStockLoading] = useState(false);
+  const [stockRefreshNonce, setStockRefreshNonce] = useState(0);
 
   const activeLocations = locations.filter(l => l.active);
   const trackedProducts = products.filter(p => p.active);
+
+  useEffect(() => {
+    if (!showForm || !fromLocation) {
+      setSourceStockMap(new Map());
+      setSourceStockLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setSourceStockLoading(true);
+    (async () => {
+      try {
+        const PAGE = 1000;
+        const map = new Map<string, number>();
+        let from = 0;
+        while (true) {
+          const { data, error: stockErr } = await supabase
+            .from('location_stock')
+            .select('product_id, stock_quantity')
+            .eq('location_id', fromLocation)
+            .range(from, from + PAGE - 1);
+          if (cancelled) return;
+          if (stockErr || !data) break;
+          for (const row of data as { product_id: string; stock_quantity: number }[]) {
+            map.set(row.product_id, Number(row.stock_quantity) || 0);
+          }
+          if (data.length < PAGE) break;
+          from += PAGE;
+        }
+        if (!cancelled) setSourceStockMap(map);
+      } finally {
+        if (!cancelled) setSourceStockLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [showForm, fromLocation, stockRefreshNonce]);
+
+  const requestedByProduct = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const item of lineItems) {
+      if (!item.product_id) continue;
+      map.set(item.product_id, (map.get(item.product_id) ?? 0) + (Number(item.quantity) || 0));
+    }
+    return map;
+  }, [lineItems]);
 
   function addLine() {
     setLineItems(prev => [...prev, { product_id: '', quantity: '' as unknown as number }]);
@@ -213,6 +297,7 @@ export default function StockTransferPage({
         to_location_id: toLocation,
         notes,
       });
+      setStockRefreshNonce(n => n + 1);
       setShowForm(false);
       resetForm();
     } catch (err) {
@@ -226,6 +311,7 @@ export default function StockTransferPage({
     setValidatingId(transferId);
     try {
       await onValidate(transferId);
+      setStockRefreshNonce(n => n + 1);
     } catch (err) {
       setError(err instanceof Error ? translateError(err.message) : 'Erreur lors de la validation');
     } finally {
@@ -237,6 +323,7 @@ export default function StockTransferPage({
     setCancellingId(transferId);
     try {
       await onCancel(transferId);
+      setStockRefreshNonce(n => n + 1);
     } catch (err) {
       setError(err instanceof Error ? translateError(err.message) : 'Erreur lors de l\'annulation');
     } finally {
@@ -800,37 +887,79 @@ export default function StockTransferPage({
                 <div className="space-y-2">
                   {lineItems.map((item, index) => {
                     const selectedProduct = trackedProducts.find(p => p.id === item.product_id);
+                    const hasSource = Boolean(fromLocation);
+                    const availableStock = selectedProduct && hasSource && !sourceStockLoading
+                      ? (sourceStockMap.get(selectedProduct.id) ?? 0)
+                      : null;
+                    const totalRequested = selectedProduct
+                      ? (requestedByProduct.get(selectedProduct.id) ?? 0)
+                      : 0;
+                    const exceedsStock = Boolean(
+                      availableStock !== null &&
+                      totalRequested > availableStock,
+                    );
                     return (
-                      <div key={index} className="flex gap-2 items-start">
-                        <div className="flex-1">
-                          <SearchableProductSelect
-                            products={trackedProducts}
-                            value={item.product_id}
-                            onChange={id => updateLine(index, 'product_id', id)}
-                          />
+                      <div key={index} className="space-y-1">
+                        <div className="flex gap-2 items-start">
+                          <div className="flex-1 min-w-0">
+                            <SearchableProductSelect
+                              products={trackedProducts}
+                              value={item.product_id}
+                              onChange={id => updateLine(index, 'product_id', id)}
+                              stockMap={sourceStockMap}
+                              stockLoading={sourceStockLoading}
+                              hasSourceLocation={hasSource}
+                            />
+                          </div>
+                          <div className="w-24">
+                            <input
+                              type="number"
+                              min="0.01"
+                              step="0.01"
+                              value={item.quantity || ''}
+                              onChange={e => updateLine(index, 'quantity', e.target.value)}
+                              className={`w-full rounded-lg border px-3 py-2.5 text-sm outline-none transition tabular-nums ${
+                                exceedsStock
+                                  ? 'border-red-400 bg-red-50/50 text-red-700 focus:border-red-500'
+                                  : 'border-gray-200 bg-gray-50 text-gray-800 focus:border-blue-500 focus:bg-white'
+                              }`}
+                              placeholder="Qté"
+                            />
+                          </div>
+                          {selectedProduct && (
+                            <span className="text-xs text-gray-400 w-10 text-center pt-2.5">{selectedProduct.unit}</span>
+                          )}
+                          {lineItems.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => removeLine(index)}
+                              className="rounded-lg p-2.5 text-gray-400 hover:bg-red-50 hover:text-red-500 transition shrink-0"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          )}
                         </div>
-                        <div className="w-24">
-                          <input
-                            type="number"
-                            min="0.01"
-                            step="0.01"
-                            value={item.quantity || ''}
-                            onChange={e => updateLine(index, 'quantity', e.target.value)}
-                            className="w-full rounded-lg border border-gray-200 bg-gray-50 px-3 py-2.5 text-sm text-gray-800 outline-none focus:border-blue-500 focus:bg-white transition tabular-nums"
-                            placeholder="Qté"
-                          />
-                        </div>
-                        {selectedProduct && (
-                          <span className="text-xs text-gray-400 w-10 text-center pt-2.5">{selectedProduct.unit}</span>
-                        )}
-                        {lineItems.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={() => removeLine(index)}
-                            className="rounded-lg p-2.5 text-gray-400 hover:bg-red-50 hover:text-red-500 transition shrink-0"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
+                        {selectedProduct && hasSource && (
+                          <div className="flex flex-wrap items-center gap-2 pl-1 text-[11px]">
+                            {sourceStockLoading ? (
+                              <span className="text-gray-400">Chargement du stock de {locName(fromLocation)}…</span>
+                            ) : (
+                              <>
+                                <span
+                                  className={`font-semibold tabular-nums ${
+                                    (availableStock ?? 0) > 0 ? 'text-emerald-700' : 'text-red-600'
+                                  }`}
+                                >
+                                  Stock {locName(fromLocation)} : {fmtQty(availableStock ?? 0)} {selectedProduct.unit}
+                                </span>
+                                {exceedsStock && (
+                                  <span className="font-semibold text-red-600">
+                                    • Quantité demandée ({fmtQty(totalRequested)}) supérieure au stock disponible
+                                  </span>
+                                )}
+                              </>
+                            )}
+                          </div>
                         )}
                       </div>
                     );

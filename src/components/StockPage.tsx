@@ -799,10 +799,11 @@ export function StockPage({ products, families = [], priceTypes = [], currency, 
       .status-tag.st-out{border-color:#b91c1c;color:#b91c1c}
       .status-tag.st-muted{border-color:#cbd5e1;color:#64748b}
 
-      .signatures{display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-top:18px;background:#ffffff}
-      .sig-box{border:1px solid #cbd5e1;background:#ffffff;padding:7px 10px;height:60px;display:flex;flex-direction:column;justify-content:space-between}
-      .sig-title{font-size:8.2px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;color:#334155}
-      .sig-line{font-size:8px;color:#64748b}
+      .signatures{display:grid;grid-template-columns:${isCommercial ? '1fr 1fr 1fr' : '1fr 1fr'};gap:${isCommercial ? '14px' : '20px'};margin-top:18px;background:#ffffff}
+      .sig-box{border:1px solid #475569;background:#ffffff;padding:7px 10px;height:68px;display:flex;flex-direction:column;justify-content:space-between}
+      .sig-box.highlight{border:1.5px solid #0f172a;background:#f8fafc}
+      .sig-title{font-size:8.2px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;color:#0f172a}
+      .sig-line{font-size:8px;color:#475569}
 
       .footer{margin-top:12px;padding-top:6px;border-top:1px solid #cbd5e1;font-size:8.5px;color:#475569;display:flex;justify-content:space-between;background:#ffffff}
       @media print{body{padding:0}}
@@ -861,11 +862,15 @@ export function StockPage({ products, families = [], priceTypes = [], currency, 
 
       <div class="signatures doc-section">
         <div class="sig-box">
-          <span class="sig-title">Établi par (Magasinier / Gestionnaire)</span>
+          <span class="sig-title">${isCommercial ? 'Établi par (Magasinier)' : 'Établi par (Magasinier / Gestionnaire)'}</span>
           <span class="sig-line">Nom, date et signature :</span>
         </div>
+        ${isCommercial ? `<div class="sig-box highlight">
+          <span class="sig-title">Signature du commercial</span>
+          <span class="sig-line">Nom, date et signature :</span>
+        </div>` : ''}
         <div class="sig-box">
-          <span class="sig-title">Contrôlé et validé par (Responsable)</span>
+          <span class="sig-title">${isCommercial ? 'Contrôlé par (Responsable)' : 'Contrôlé et validé par (Responsable)'}</span>
           <span class="sig-line">Nom, date et cachet :</span>
         </div>
       </div>
