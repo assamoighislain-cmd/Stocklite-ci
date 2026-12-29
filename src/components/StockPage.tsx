@@ -10,7 +10,7 @@ import { Modal } from './Modal';
 import { fmtQty } from '../lib/format';
 import { translateError } from '../lib/translateError';
 import { supabase } from '../lib/supabase';
-import { exportHtmlToPdf } from '../lib/pdf';
+import { exportStockReportPdf } from '../lib/pdfLayoutEngine';
 import { wrapDocument, printInIframe } from '../lib/printEngine';
 import { isPriceTypeForLocation } from '../lib/priceTypeLocations';
 
@@ -889,12 +889,45 @@ export function StockPage({ products, families = [], priceTypes = [], currency, 
     );
   }
 
+  function getStockPdfPriceTypes() {
+    if (!isViewingSpecificLocation) return [];
+    return locationPriceTypes
+      .filter(
+        pt =>
+          pt.location_id === selectedLocId ||
+          filtered.some(p => (p.prices ?? []).some(pr => pr.price_type_id === pt.id && pr.price > 0)),
+      )
+      .map(pt => ({ id: pt.id, name: pt.name }));
+  }
+
   async function handleExportStockPdf() {
     setExportingPdf(true);
     try {
-      const html = buildStockHtml('standard');
+      const locLabel = isViewingSpecificLocation ? selectedLocName : 'Toutes boutiques';
+      const filterLabel = { all: 'Tous', low: 'Stock bas', out: 'Rupture', untracked: 'Non suivis' }[filter];
+      const familyFilterLabel =
+        familyFilter === 'all'
+          ? null
+          : familyFilter === '__none'
+            ? 'Sans famille'
+            : (familyMap.get(familyFilter)?.name ?? null);
       const filename = `etat_stock_${isViewingSpecificLocation ? selectedLocName.replace(/\s+/g, '_') : 'tous'}_${new Date().toISOString().slice(0, 10)}.pdf`;
-      await exportHtmlToPdf(html, filename, 'a4', 'landscape');
+      // Allow UI spinner to paint before running synchronous vector PDF generation
+      await new Promise(resolve => requestAnimationFrame(() => resolve(undefined)));
+      exportStockReportPdf({
+        mode: 'standard',
+        products: filtered,
+        familyMap,
+        priceTypes: getStockPdfPriceTypes(),
+        currency,
+        companyName,
+        locationLabel: locLabel,
+        filterLabel,
+        familyFilterLabel,
+        searchQuery: search,
+        showPurchasePrice: Boolean(showPurchasePrice),
+        filename,
+      });
     } finally {
       setExportingPdf(false);
     }
@@ -903,9 +936,30 @@ export function StockPage({ products, families = [], priceTypes = [], currency, 
   async function handleExportCommercialStockPdf() {
     setExportingComPdf(true);
     try {
-      const html = buildStockHtml('commercial');
+      const locLabel = isViewingSpecificLocation ? selectedLocName : 'Toutes boutiques';
+      const filterLabel = { all: 'Tous', low: 'Stock bas', out: 'Rupture', untracked: 'Non suivis' }[filter];
+      const familyFilterLabel =
+        familyFilter === 'all'
+          ? null
+          : familyFilter === '__none'
+            ? 'Sans famille'
+            : (familyMap.get(familyFilter)?.name ?? null);
       const filename = `etat_com_stock_${isViewingSpecificLocation ? selectedLocName.replace(/\s+/g, '_') : 'tous'}_${new Date().toISOString().slice(0, 10)}.pdf`;
-      await exportHtmlToPdf(html, filename, 'a4', 'landscape');
+      await new Promise(resolve => requestAnimationFrame(() => resolve(undefined)));
+      exportStockReportPdf({
+        mode: 'commercial',
+        products: filtered,
+        familyMap,
+        priceTypes: getStockPdfPriceTypes(),
+        currency,
+        companyName,
+        locationLabel: locLabel,
+        filterLabel,
+        familyFilterLabel,
+        searchQuery: search,
+        showPurchasePrice: false,
+        filename,
+      });
     } finally {
       setExportingComPdf(false);
     }
