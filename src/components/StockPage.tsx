@@ -2,7 +2,7 @@ import { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   Package, TrendingUp, TrendingDown, AlertTriangle, ArrowUpCircle,
   ArrowDownCircle, SlidersHorizontal, History, Search, MapPin, Printer, Banknote, Download, Loader2,
-  ChevronLeft, ChevronRight,
+  ChevronLeft, ChevronRight, Scale,
 } from 'lucide-react';
 import type { Product, ProductFamily, PriceType, ProductPriceType, StockMovement, StockMovementType } from '../types';
 import { MOVEMENT_LABELS } from '../types';
@@ -501,10 +501,24 @@ export function StockPage({ products, families = [], priceTypes = [], currency, 
     const caPotentiel = tracked.reduce((s, p) => s + p.stock_quantity * p.price, 0);
     const margeTotale = tracked.reduce((s, p) => s + (p.stock_quantity * (p.price - p.purchase_price)), 0);
     const totalPieces = tracked.reduce((s, p) => s + (p.stock_quantity > 0 ? p.stock_quantity : 0), 0);
+    const totalWeight = tracked.reduce((s, p) => {
+      const w = p.weight != null ? Number(p.weight) : 0;
+      return s + (p.stock_quantity > 0 && w > 0 ? p.stock_quantity * w : 0);
+    }, 0);
     const low = tracked.filter(p => p.stock_quantity > 0 && p.stock_quantity <= p.stock_min).length;
     const out = tracked.filter(p => p.stock_quantity <= 0).length;
-    return { stockValue, caPotentiel, margeTotale, totalPieces, low, out, total: tracked.length };
+    return { stockValue, caPotentiel, margeTotale, totalPieces, totalWeight, low, out, total: tracked.length };
   }, [displayProducts]);
+
+  const filteredTotalWeight = useMemo(
+    () =>
+      filtered.reduce((s, p) => {
+        if (!p.track_stock || p.stock_quantity <= 0) return s;
+        const w = p.weight != null ? Number(p.weight) : 0;
+        return s + (w > 0 ? p.stock_quantity * w : 0);
+      }, 0),
+    [filtered],
+  );
 
   function openModal(type: 'entree' | 'sortie' | 'ajustement', productId?: string) {
     setPreselectedId(productId);
@@ -532,8 +546,8 @@ export function StockPage({ products, families = [], priceTypes = [], currency, 
     const docTitle = isCommercial ? 'État commercial du stock' : 'État du stock';
 
     const now = new Date().toLocaleString('fr-FR', { dateStyle: 'long', timeStyle: 'short' });
-    const locLabel = isViewingSpecificLocation ? selectedLocName : 'Toutes les boutiques';
-    const filterLabel = { all: 'Tous les articles', low: 'Stock bas', out: 'En rupture', untracked: 'Non suivis' }[filter];
+    const locLabel = isViewingSpecificLocation ? selectedLocName : 'Toutes boutiques';
+    const filterLabel = { all: 'Tous', low: 'Stock bas', out: 'Rupture', untracked: 'Non suivis' }[filter];
     const familyFilterLabel =
       familyFilter === 'all'
         ? null
@@ -547,10 +561,11 @@ export function StockPage({ products, families = [], priceTypes = [], currency, 
           filtered.some(p => (p.prices ?? []).some(pr => pr.price_type_id === pt.id && pr.price > 0))
         )
       : [];
-    const useDedicatedDocPts = docPriceTypes.length >= 1 && docPriceTypes.length <= 3;
+    const useDedicatedDocPts = docPriceTypes.length >= 1 && docPriceTypes.length <= 2;
     const extraPtCols = docPriceTypes.length === 0 ? 0 : (useDedicatedDocPts ? docPriceTypes.length : 1);
 
     let totalFilteredPieces = 0;
+    let totalFilteredWeight = 0;
     let totalFilteredStockVal = 0;
     let totalFilteredCaPotentiel = 0;
     let totalFilteredMarge = 0;
@@ -563,6 +578,7 @@ export function StockPage({ products, families = [], priceTypes = [], currency, 
         .replace(/[\u202F\u00A0]/g, ' ');
 
     const fmtPdfQty = (n: number) => fmtQty(n).replace(/[\u202F\u00A0]/g, ' ');
+    const fmtPdfWeight = (n: number) => `${fmtPdfNum(n, 2)} kg`;
 
     const renderMoney = (n: number) =>
       `<span class="money"><span class="amt">${esc(fmtPdfNum(n, 0))}</span><span class="cur">${esc(currency)}</span></span>`;
@@ -594,11 +610,12 @@ export function StockPage({ products, families = [], priceTypes = [], currency, 
       grp.items.sort((a, b) => a.name.localeCompare(b.name, 'fr'));
     }
 
-    const totalCols = (isCommercial ? 7 : (showFinancialCols ? 12 : 8)) + extraPtCols;
+    const totalCols = (isCommercial ? 8 : (showFinancialCols ? 13 : 9)) + extraPtCols;
 
     let rowIndex = 0;
     const rows = groups.map(grp => {
       let grpPieces = 0;
+      let grpWeight = 0;
       let grpStockVal = 0;
       let grpCaPotentiel = 0;
       let grpMarge = 0;
@@ -607,7 +624,7 @@ export function StockPage({ products, families = [], priceTypes = [], currency, 
         <td colspan="${totalCols}">
           <span class="fam-dot" style="background:${esc(grp.color)}"></span>
           <span class="fam-title">${esc(grp.name)}</span>
-          <span class="fam-count">(${grp.items.length} référence${grp.items.length > 1 ? 's' : ''})</span>
+          <span class="fam-count">(${grp.items.length} réf.)</span>
         </td>
       </tr>`;
 
@@ -618,23 +635,26 @@ export function StockPage({ products, families = [], priceTypes = [], currency, 
         if (isOut) countOut++;
         if (isLow) countLow++;
 
-        const stateLabel = !p.track_stock ? 'Non suivi' : isOut ? 'Rupture' : isLow ? 'Stock bas' : 'Disponible';
+        const stateLabel = !p.track_stock ? 'Non suivi' : isOut ? 'Rupture' : isLow ? 'Bas' : 'OK';
         const stateClass = !p.track_stock ? 'st-muted' : isOut ? 'st-out' : isLow ? 'st-low' : 'st-ok';
 
         const qtyPositive = p.track_stock && p.stock_quantity > 0 ? p.stock_quantity : 0;
+        const unitWeight = p.weight != null && Number(p.weight) > 0 ? Number(p.weight) : 0;
+        const lineWeight = qtyPositive > 0 && unitWeight > 0 ? qtyPositive * unitWeight : 0;
         const stockVal = p.track_stock ? p.stock_quantity * p.purchase_price : 0;
         const caPotentiel = p.track_stock ? p.stock_quantity * p.price : 0;
         const margeProd = p.track_stock ? p.stock_quantity * (p.price - p.purchase_price) : 0;
         const margeUnit = p.price > 0 && p.purchase_price > 0 ? p.price - p.purchase_price : 0;
         const margePct = p.price > 0 && p.purchase_price > 0 ? ((p.price - p.purchase_price) / p.price) * 100 : 0;
-        const hasWeight = p.weight != null && Number(p.weight) > 0;
 
         totalFilteredPieces += qtyPositive;
+        totalFilteredWeight += lineWeight;
         totalFilteredStockVal += stockVal;
         totalFilteredCaPotentiel += caPotentiel;
         totalFilteredMarge += margeProd;
 
         grpPieces += qtyPositive;
+        grpWeight += lineWeight;
         grpStockVal += stockVal;
         grpCaPotentiel += caPotentiel;
         grpMarge += margeProd;
@@ -652,18 +672,19 @@ export function StockPage({ products, families = [], priceTypes = [], currency, 
             const items = (p.prices ?? []).filter(pr => allowed.has(pr.price_type_id) && pr.price > 0);
             specificPtCells = items.length === 0
               ? '<td class="muted">—</td>'
-              : `<td>${items.map(pr => `<span class="pt-tag">${esc(pr.price_type?.name ?? '')} : <b class="num">${renderMoney(pr.price)}</b></span>`).join(' ')}</td>`;
+              : `<td class="pt-cell">${items.map(pr => `<div class="pt-line">${esc(pr.price_type?.name ?? '')} : <b class="num">${renderMoney(pr.price)}</b></div>`).join('')}</td>`;
           }
         }
 
         return `<tr class="doc-row">
           <td class="num center muted">${rowIndex}</td>
-          <td>
+          <td class="name-cell">
             <span class="prod-name">${esc(p.name)}</span>
-            ${p.unit ? `<span class="prod-unit">${esc(p.unit)}</span>` : ''}
+            ${p.unit ? `<span class="prod-unit">(${esc(p.unit)})</span>` : ''}
           </td>
-          <td class="num right muted">${hasWeight ? `${esc(fmtPdfQty(Number(p.weight)))} kg` : '—'}</td>
           <td class="mono muted">${p.reference ? esc(p.reference) : '—'}</td>
+          <td class="num right muted">${unitWeight > 0 ? `${esc(fmtPdfQty(unitWeight))} kg` : '—'}</td>
+          <td class="num right muted">${lineWeight > 0 ? esc(fmtPdfWeight(lineWeight)) : '—'}</td>
           <td class="num right bold ${isOut ? 'txt-danger' : !isCommercial && isLow ? 'txt-warn' : ''}">${p.track_stock ? esc(fmtPdfQty(p.stock_quantity)) : '—'}</td>
           ${!isCommercial ? `<td class="num right muted">${p.track_stock ? esc(fmtPdfQty(p.stock_min)) : '—'}</td>` : ''}
           <td class="num right">${p.price > 0 ? renderMoney(p.price) : '—'}</td>
@@ -677,7 +698,9 @@ export function StockPage({ products, families = [], priceTypes = [], currency, 
       }).join('');
 
       const subtotalRow = `<tr class="group-subtotal">
-        <td colspan="4" class="right">Sous-total — ${esc(grp.name)} (${grp.items.length} réf.)</td>
+        <td colspan="3" class="right sub-label">Sous-total ${esc(grp.name)} (${grp.items.length} réf.)</td>
+        <td></td>
+        <td class="num right">${grpWeight > 0 ? esc(fmtPdfWeight(grpWeight)) : '—'}</td>
         <td class="num right">${esc(fmtPdfNum(grpPieces, 2))}</td>
         ${!isCommercial ? '<td></td>' : ''}
         <td></td>
@@ -696,33 +719,36 @@ export function StockPage({ products, families = [], priceTypes = [], currency, 
       ? ''
       : useDedicatedDocPts
         ? docPriceTypes.map(pt => `<th class="right">${esc(pt.name)}</th>`).join('')
-        : '<th>Tarifs boutique</th>';
+        : '<th>Autres tarifs</th>';
 
     const summaryCardsArr = isCommercial
       ? [
-          `<div class="kpi"><span class="kpi-label">Articles listés</span><b class="kpi-val num">${filtered.length}</b></div>`,
-          `<div class="kpi"><span class="kpi-label">Total pièces</span><b class="kpi-val num">${esc(fmtPdfNum(totalFilteredPieces, 2))}</b></div>`,
+          `<div class="kpi"><span class="kpi-label">Références</span><b class="kpi-val num">${filtered.length}</b></div>`,
+          `<div class="kpi"><span class="kpi-label">Pièces</span><b class="kpi-val num">${esc(fmtPdfNum(totalFilteredPieces, 2))}</b></div>`,
+          `<div class="kpi"><span class="kpi-label">Poids total</span><b class="kpi-val num">${esc(fmtPdfWeight(totalFilteredWeight))}</b></div>`,
           `<div class="kpi kpi-money"><span class="kpi-label">CA potentiel</span><b class="kpi-val num">${renderMoney(totalFilteredCaPotentiel)}</b></div>`,
         ]
       : [
-          `<div class="kpi"><span class="kpi-label">Articles listés</span><b class="kpi-val num">${filtered.length}</b></div>`,
-          `<div class="kpi"><span class="kpi-label">Total pièces</span><b class="kpi-val num">${esc(fmtPdfNum(totalFilteredPieces, 2))}</b></div>`,
-          `<div class="kpi"><span class="kpi-label">Stock bas / Rupture</span><b class="kpi-val num">${countLow} / ${countOut}</b></div>`,
+          `<div class="kpi"><span class="kpi-label">Références</span><b class="kpi-val num">${filtered.length}</b></div>`,
+          `<div class="kpi"><span class="kpi-label">Pièces</span><b class="kpi-val num">${esc(fmtPdfNum(totalFilteredPieces, 2))}</b></div>`,
+          `<div class="kpi"><span class="kpi-label">Poids total</span><b class="kpi-val num">${esc(fmtPdfWeight(totalFilteredWeight))}</b></div>`,
+          `<div class="kpi"><span class="kpi-label">Bas / Rupture</span><b class="kpi-val num">${countLow} / ${countOut}</b></div>`,
           ...(showFinancialCols ? [
             `<div class="kpi kpi-money"><span class="kpi-label">Valeur d'achat</span><b class="kpi-val num">${renderMoney(totalFilteredStockVal)}</b></div>`,
             `<div class="kpi kpi-money"><span class="kpi-label">CA potentiel</span><b class="kpi-val num">${renderMoney(totalFilteredCaPotentiel)}</b></div>`,
-            `<div class="kpi kpi-money"><span class="kpi-label">Marge potentielle</span><b class="kpi-val num">${renderMoney(totalFilteredMarge)}</b></div>`,
+            `<div class="kpi kpi-money"><span class="kpi-label">Marge pot.</span><b class="kpi-val num">${renderMoney(totalFilteredMarge)}</b></div>`,
           ] : []),
         ];
     const summaryCards = summaryCardsArr.join('');
-    const kpiGridTemplate = isCommercial ? '1fr 1fr 1.6fr' : 'repeat(3,1fr)';
+    const kpiGridTemplate = 'repeat(4,1fr)';
 
     return `<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><style>
+      @page{size:A4 landscape;margin:10mm 9mm 11mm 9mm}
       *{box-sizing:border-box;margin:0;padding:0}
-      html,body{background:#ffffff !important;color:#0f172a;font-family:Arial,Helvetica,'Segoe UI',sans-serif;font-size:10.5px;line-height:1.4}
-      body{padding:16px 18px}
+      html,body{background:#ffffff !important;color:#0f172a;font-family:Arial,Helvetica,'Segoe UI',sans-serif;font-size:9px;line-height:1.3}
+      body{padding:10px 12px}
       .num{white-space:nowrap}
-      .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:9.5px}
+      .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:8px;word-break:break-all}
       .center{text-align:center}
       .right{text-align:right}
       .bold{font-weight:700}
@@ -733,49 +759,52 @@ export function StockPage({ products, families = [], priceTypes = [], currency, 
 
       .money{display:inline-block;white-space:nowrap}
       .money .amt{display:inline-block;white-space:nowrap}
-      .money .cur{display:inline-block;margin-left:5px;font-size:0.84em;font-weight:600;color:#475569;white-space:nowrap}
+      .money .cur{display:inline-block;margin-left:3px;font-size:0.78em;font-weight:600;color:#64748b;white-space:nowrap}
 
-      .doc-header{display:flex;justify-content:space-between;align-items:flex-end;padding-bottom:12px;margin-bottom:14px;border-bottom:2px solid #0f172a;background:#ffffff}
-      .company{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.8px;color:#0f172a;margin-bottom:3px}
-      .doc-title{font-size:19px;font-weight:800;letter-spacing:-.2px;color:#0f172a;text-transform:uppercase}
-      .doc-sub{font-size:10.5px;color:#334155;margin-top:3px}
-      .doc-meta{text-align:right;font-size:10px;color:#334155}
+      .doc-header{display:flex;justify-content:space-between;align-items:flex-end;padding-bottom:9px;margin-bottom:11px;border-bottom:2px solid #0f172a;background:#ffffff}
+      .company{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.7px;color:#0f172a;margin-bottom:2px}
+      .doc-title{font-size:16px;font-weight:800;letter-spacing:-.1px;color:#0f172a;text-transform:uppercase}
+      .doc-sub{font-size:9.5px;color:#334155;margin-top:2px}
+      .doc-meta{text-align:right;font-size:9px;color:#334155}
       .doc-meta div+div{margin-top:2px}
 
-      .kpi-grid{display:grid;grid-template-columns:${kpiGridTemplate};gap:10px;margin-bottom:16px;background:#ffffff}
-      .kpi{background:#ffffff;border:1px solid #cbd5e1;padding:8px 11px;min-width:0}
-      .kpi-label{display:block;font-size:8.5px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:#475569}
-      .kpi-val{display:block;font-size:12.5px;font-weight:700;color:#0f172a;margin-top:3px;line-height:1.25}
-      .kpi .money .cur{margin-left:6px}
+      .kpi-grid{display:grid;grid-template-columns:${kpiGridTemplate};gap:8px;margin-bottom:12px;background:#ffffff}
+      .kpi{background:#ffffff;border:1px solid #cbd5e1;padding:6px 9px;min-width:0}
+      .kpi-label{display:block;font-size:7.8px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;color:#475569}
+      .kpi-val{display:block;font-size:11.5px;font-weight:700;color:#0f172a;margin-top:2px;line-height:1.2}
+      .kpi .money .cur{margin-left:4px}
 
-      table{width:100%;border-collapse:collapse;background:#ffffff}
-      thead th{background:#ffffff;color:#0f172a;padding:7px 6px;font-size:8.8px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;border-top:1.5px solid #0f172a;border-bottom:1.5px solid #0f172a;text-align:left;white-space:nowrap}
+      table{width:100%;border-collapse:collapse;background:#ffffff;table-layout:auto}
+      thead th{background:#f8fafc;color:#0f172a;padding:6px 5px;font-size:7.6px;font-weight:700;text-transform:uppercase;letter-spacing:.25px;border-top:1.5px solid #0f172a;border-bottom:1.5px solid #0f172a;text-align:left;line-height:1.2;vertical-align:bottom}
       tbody tr{background:#ffffff}
-      tbody td{background:#ffffff;padding:6px 6px;border-bottom:1px solid #cbd5e1;vertical-align:middle;color:#0f172a}
-      tbody tr.group-header td{background:#f1f5f9 !important;border-top:1.5px solid #334155;border-bottom:1px solid #94a3b8;padding:7px 8px;page-break-after:avoid}
-      .fam-dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:middle}
-      .fam-title{font-size:10px;font-weight:800;text-transform:uppercase;letter-spacing:.5px;color:#0f172a;vertical-align:middle}
-      .fam-count{margin-left:6px;font-size:9px;font-weight:600;color:#475569;vertical-align:middle}
-      tbody tr.group-subtotal td{background:#f8fafc !important;border-top:1px solid #94a3b8;border-bottom:1.5px solid #64748b;padding:6px 6px;font-weight:700;font-size:9.8px;color:#0f172a;white-space:nowrap}
-      tfoot td{background:#ffffff;padding:8px 6px;font-weight:700;color:#0f172a;border-top:1.5px solid #0f172a;border-bottom:1.5px solid #0f172a;white-space:nowrap}
+      tbody td{background:#ffffff;padding:4.5px 5px;border-bottom:1px solid #e2e8f0;vertical-align:middle;color:#0f172a;font-size:8.6px}
+      tbody td.name-cell{max-width:210px;word-wrap:break-word;overflow-wrap:break-word}
+      tbody td.pt-cell{font-size:7.8px;line-height:1.3;white-space:normal}
+      .pt-line{white-space:nowrap}
+      tbody tr.group-header td{background:#f1f5f9 !important;border-top:1.5px solid #334155;border-bottom:1px solid #94a3b8;padding:5.5px 7px;page-break-after:avoid}
+      .fam-dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:6px;vertical-align:middle}
+      .fam-title{font-size:9px;font-weight:800;text-transform:uppercase;letter-spacing:.4px;color:#0f172a;vertical-align:middle}
+      .fam-count{margin-left:6px;font-size:8px;font-weight:600;color:#475569;vertical-align:middle}
+      tbody tr.group-subtotal td{background:#f8fafc !important;border-top:1px solid #94a3b8;border-bottom:1.5px solid #64748b;padding:5px 5px;font-weight:700;font-size:8.4px;color:#0f172a}
+      tbody tr.group-subtotal td.sub-label{white-space:normal;word-wrap:break-word}
+      tfoot td{background:#f1f5f9;padding:6.5px 5px;font-weight:700;font-size:8.8px;color:#0f172a;border-top:1.5px solid #0f172a;border-bottom:1.5px solid #0f172a}
 
       .prod-name{font-weight:600;color:#0f172a}
-      .prod-unit{margin-left:5px;font-size:9px;color:#64748b}
-      .pct{font-size:8.8px;color:#64748b;font-weight:400;margin-left:2px}
-      .pt-tag{display:inline-block;margin:1px 3px 1px 0;padding:1px 5px;border:1px solid #cbd5e1;background:#ffffff;color:#0f172a;font-size:9px;white-space:nowrap}
+      .prod-unit{margin-left:4px;font-size:7.8px;color:#64748b}
+      .pct{font-size:7.6px;color:#64748b;font-weight:400;margin-left:1px}
 
-      .status-tag{display:inline-block;padding:1px 6px;font-size:8.5px;font-weight:700;text-transform:uppercase;letter-spacing:.3px;background:#ffffff;border:1px solid #94a3b8;color:#334155;white-space:nowrap}
+      .status-tag{display:inline-block;padding:1px 5px;font-size:7.4px;font-weight:700;text-transform:uppercase;letter-spacing:.2px;background:#ffffff;border:1px solid #94a3b8;color:#334155;white-space:nowrap}
       .status-tag.st-ok{border-color:#0f172a;color:#0f172a}
       .status-tag.st-low{border-color:#92400e;color:#92400e}
       .status-tag.st-out{border-color:#b91c1c;color:#b91c1c}
       .status-tag.st-muted{border-color:#cbd5e1;color:#64748b}
 
-      .signatures{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-top:22px;background:#ffffff}
-      .sig-box{border:1px solid #cbd5e1;background:#ffffff;padding:8px 12px;height:68px;display:flex;flex-direction:column;justify-content:space-between}
-      .sig-title{font-size:9px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:#334155}
-      .sig-line{font-size:9px;color:#64748b}
+      .signatures{display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-top:18px;background:#ffffff}
+      .sig-box{border:1px solid #cbd5e1;background:#ffffff;padding:7px 10px;height:60px;display:flex;flex-direction:column;justify-content:space-between}
+      .sig-title{font-size:8.2px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;color:#334155}
+      .sig-line{font-size:8px;color:#64748b}
 
-      .footer{margin-top:14px;padding-top:8px;border-top:1px solid #cbd5e1;font-size:9.5px;color:#475569;display:flex;justify-content:space-between;background:#ffffff}
+      .footer{margin-top:12px;padding-top:6px;border-top:1px solid #cbd5e1;font-size:8.5px;color:#475569;display:flex;justify-content:space-between;background:#ffffff}
       @media print{body{padding:0}}
     </style></head><body>
       <div class="doc-header">
@@ -794,26 +823,29 @@ export function StockPage({ products, families = [], priceTypes = [], currency, 
 
       <table>
         <thead><tr>
-          <th class="center" style="width:26px">#</th>
-          <th>Désignation</th>
-          <th class="right" style="width:54px">Poids</th>
-          <th style="width:76px">Référence</th>
-          <th class="right" style="width:52px">Stock</th>
-          ${!isCommercial ? '<th class="right" style="width:48px">Seuil</th>' : ''}
-          <th class="right" style="min-width:82px">Prix vente</th>
+          <th class="center" style="width:24px">#</th>
+          <th style="min-width:140px">Désignation</th>
+          <th style="width:68px">Réf.</th>
+          <th class="right" style="width:48px">Poids U.</th>
+          <th class="right" style="width:58px">Poids tot.</th>
+          <th class="right" style="width:44px">Stock</th>
+          ${!isCommercial ? '<th class="right" style="width:38px">Seuil</th>' : ''}
+          <th class="right">Prix vente</th>
           ${specificPtHeaders}
-          ${showFinancialCols ? '<th class="right" style="min-width:82px">Prix achat</th>' : ''}
-          ${showFinancialCols ? '<th class="right" style="min-width:88px">Valeur stock</th>' : ''}
-          ${showCaPotentielCol ? '<th class="right" style="min-width:96px">CA potentiel</th>' : ''}
-          ${showFinancialCols ? '<th class="right" style="min-width:88px">Marge U.</th>' : ''}
-          ${!isCommercial ? '<th class="center" style="width:72px">Statut</th>' : ''}
+          ${showFinancialCols ? '<th class="right">Prix achat</th>' : ''}
+          ${showFinancialCols ? '<th class="right">Val. stock</th>' : ''}
+          ${showCaPotentielCol ? '<th class="right">CA pot.</th>' : ''}
+          ${showFinancialCols ? '<th class="right">Marge U.</th>' : ''}
+          ${!isCommercial ? '<th class="center" style="width:54px">Statut</th>' : ''}
         </tr></thead>
         <tbody>
           ${rows || `<tr><td colspan="${totalCols}" class="center muted" style="padding:18px">Aucun article à afficher.</td></tr>`}
         </tbody>
         ${filtered.length > 0 ? `<tfoot>
           <tr>
-            <td colspan="4" class="right">TOTAL (${filtered.length} référence${filtered.length > 1 ? 's' : ''})</td>
+            <td colspan="3" class="right">TOTAL (${filtered.length} réf.)</td>
+            <td></td>
+            <td class="num right">${totalFilteredWeight > 0 ? esc(fmtPdfWeight(totalFilteredWeight)) : '—'}</td>
             <td class="num right">${esc(fmtPdfNum(totalFilteredPieces, 2))}</td>
             ${!isCommercial ? '<td></td>' : ''}
             <td></td>
@@ -840,14 +872,21 @@ export function StockPage({ products, families = [], priceTypes = [], currency, 
 
       <div class="footer">
         <span>${companyName ? `${esc(companyName)} — ` : ''}${esc(docTitle)} (${esc(locLabel)})</span>
-        <span>Édité le ${esc(now)} · ${filtered.length} article${filtered.length > 1 ? 's' : ''}</span>
+        <span>Édité le ${esc(now)} · ${filtered.length} article${filtered.length > 1 ? 's' : ''} · Poids total : ${esc(fmtPdfWeight(totalFilteredWeight))}</span>
       </div>
     </body></html>`;
   }
 
   function handlePrintStock() {
     const html = buildStockHtml('standard');
-    printInIframe(wrapDocument(html, { format: 'a4', title: 'État du stock', printOnly: true }));
+    printInIframe(
+      wrapDocument(html, {
+        format: 'a4',
+        title: 'État du stock',
+        printOnly: true,
+        extraStyle: '@page { size: A4 landscape; margin: 10mm 9mm 11mm 9mm; }',
+      }),
+    );
   }
 
   async function handleExportStockPdf() {
@@ -855,7 +894,7 @@ export function StockPage({ products, families = [], priceTypes = [], currency, 
     try {
       const html = buildStockHtml('standard');
       const filename = `etat_stock_${isViewingSpecificLocation ? selectedLocName.replace(/\s+/g, '_') : 'tous'}_${new Date().toISOString().slice(0, 10)}.pdf`;
-      await exportHtmlToPdf(html, filename, 'a4');
+      await exportHtmlToPdf(html, filename, 'a4', 'landscape');
     } finally {
       setExportingPdf(false);
     }
@@ -866,7 +905,7 @@ export function StockPage({ products, families = [], priceTypes = [], currency, 
     try {
       const html = buildStockHtml('commercial');
       const filename = `etat_com_stock_${isViewingSpecificLocation ? selectedLocName.replace(/\s+/g, '_') : 'tous'}_${new Date().toISOString().slice(0, 10)}.pdf`;
-      await exportHtmlToPdf(html, filename, 'a4');
+      await exportHtmlToPdf(html, filename, 'a4', 'landscape');
     } finally {
       setExportingComPdf(false);
     }
@@ -927,12 +966,13 @@ export function StockPage({ products, families = [], priceTypes = [], currency, 
       )}
 
       {/* KPIs */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         {[
           { label: 'Valeur d\'achat', value: fmt(stats.stockValue), icon: Package, color: 'bg-blue-500/10 text-blue-500' },
           { label: 'CA potentiel', value: fmt(stats.caPotentiel), icon: TrendingUp, color: 'bg-emerald-500/10 text-emerald-600' },
           { label: 'Marge totale', value: fmt(stats.margeTotale), icon: Banknote, color: 'bg-amber-500/10 text-amber-600' },
           { label: 'Pièces en stock', value: new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 }).format(stats.totalPieces), icon: Package, color: 'bg-gray-100/40 text-gray-600' },
+          { label: 'Poids total', value: `${new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 }).format(stats.totalWeight)} kg`, icon: Scale, color: 'bg-indigo-500/10 text-indigo-600' },
           { label: 'Stock bas', value: String(stats.low), icon: AlertTriangle, color: stats.low > 0 ? 'bg-amber-500/10 text-amber-500' : 'bg-gray-100/40 text-gray-400' },
           { label: 'Rupture de stock', value: String(stats.out), icon: AlertTriangle, color: stats.out > 0 ? 'bg-red-500/10 text-red-500' : 'bg-gray-100/40 text-gray-400' },
         ].map(({ label, value, icon: Icon, color }) => (
@@ -1047,7 +1087,7 @@ export function StockPage({ products, families = [], priceTypes = [], currency, 
               <table className="w-full min-w-[740px] text-sm">
                 <thead>
                   <tr className="border-b border-gray-200 bg-gray-50">
-                    {['Article', 'Famille', 'Poids', 'Référence', 'Stock actuel', 'Seuil alerte', 'Prix vente', ...(showPurchasePrice ? ['Prix achat', 'Valeur stock', 'CA potentiel', 'Marge'] : []), 'État', ''].map((h, idx) => (
+                    {['Article', 'Famille', 'Poids U.', 'Poids total', 'Référence', 'Stock actuel', 'Seuil alerte', 'Prix vente', ...(showPurchasePrice ? ['Prix achat', 'Valeur stock', 'CA potentiel', 'Marge'] : []), 'État', ''].map((h, idx) => (
                       <th key={h || `col-${idx}`} className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider text-gray-400 first:pl-5">{h}</th>
                     ))}
                   </tr>
@@ -1056,6 +1096,8 @@ export function StockPage({ products, families = [], priceTypes = [], currency, 
                   {pagedFiltered.map(p => {
                     const isOut = p.track_stock && p.stock_quantity <= 0;
                     const isLow = p.track_stock && p.stock_quantity > 0 && p.stock_quantity <= p.stock_min;
+                    const unitWeight = p.weight != null && Number(p.weight) > 0 ? Number(p.weight) : 0;
+                    const totalLineWeight = p.track_stock && p.stock_quantity > 0 && unitWeight > 0 ? p.stock_quantity * unitWeight : 0;
                     const stockVal = p.stock_quantity * p.purchase_price;
                     const caPotentiel = p.track_stock ? p.stock_quantity * p.price : 0;
                     const marge = p.price > 0 && p.purchase_price > 0 ? p.price - p.purchase_price : 0;
@@ -1078,7 +1120,10 @@ export function StockPage({ products, families = [], priceTypes = [], currency, 
                           )}
                         </td>
                         <td className="px-4 py-3 tabular-nums text-gray-600 whitespace-nowrap">
-                          {p.weight != null && Number(p.weight) > 0 ? `${fmtQty(Number(p.weight))} kg` : <span className="text-gray-300">—</span>}
+                          {unitWeight > 0 ? `${fmtQty(unitWeight)} kg` : <span className="text-gray-300">—</span>}
+                        </td>
+                        <td className="px-4 py-3 tabular-nums font-medium text-indigo-700 whitespace-nowrap">
+                          {totalLineWeight > 0 ? `${new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 }).format(totalLineWeight)} kg` : <span className="text-gray-300 font-normal">—</span>}
                         </td>
                         <td className="px-4 py-3 text-sm text-gray-500 tabular-nums">
                           {p.reference || <span className="text-gray-300">—</span>}
@@ -1187,11 +1232,16 @@ export function StockPage({ products, families = [], priceTypes = [], currency, 
           {!crossLoading && filtered.length > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-gray-200 bg-white px-4 py-2.5 text-xs text-gray-600">
               <div className="flex items-center gap-2">
-                <span>
-                  Affichage{' '}
-                  <b>{pageSize > 0 ? `${(safePage - 1) * pageSize + 1}–${Math.min(safePage * pageSize, filtered.length)}` : `1–${filtered.length}`}</b>
-                  {' '}sur <b>{filtered.length}</b> article{filtered.length > 1 ? 's' : ''}
-                </span>
+                  <span>
+                    Affichage{' '}
+                    <b>{pageSize > 0 ? `${(safePage - 1) * pageSize + 1}–${Math.min(safePage * pageSize, filtered.length)}` : `1–${filtered.length}`}</b>
+                    {' '}sur <b>{filtered.length}</b> article{filtered.length > 1 ? 's' : ''}
+                  </span>
+                  {filteredTotalWeight > 0 && (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-indigo-50 px-2 py-0.5 font-semibold text-indigo-700 ring-1 ring-indigo-200 tabular-nums">
+                      Poids total : {new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 }).format(filteredTotalWeight)} kg
+                    </span>
+                  )}
                 <select
                   value={pageSize}
                   onChange={e => setPageSize(Number(e.target.value))}

@@ -10,7 +10,12 @@ export type { PrintFormat } from './printEngine';
  * checking break-point positions embedded in the document.
  * For receipt: renders as a single continuous page.
  */
-export async function exportElementToPdf(element: HTMLElement, filename: string, format: PrintFormat = 'a4') {
+export async function exportElementToPdf(
+  element: HTMLElement,
+  filename: string,
+  format: PrintFormat = 'a4',
+  orientation: 'portrait' | 'landscape' = 'portrait',
+) {
   const canvas = await html2canvas(element, {
     scale: 2,
     backgroundColor: '#ffffff',
@@ -21,7 +26,7 @@ export async function exportElementToPdf(element: HTMLElement, filename: string,
   const imgData = canvas.toDataURL('image/png');
 
   if (format === 'a4') {
-    const pdf = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait' });
+    const pdf = new jsPDF({ unit: 'mm', format: 'a4', orientation });
     const pdfWidth = pdf.internal.pageSize.getWidth();
     const pdfHeight = pdf.internal.pageSize.getHeight();
     const margin = 10;
@@ -116,15 +121,25 @@ export async function exportElementToPdf(element: HTMLElement, filename: string,
  * captures the body with html2canvas and paginates it via exportElementToPdf.
  * The shared pagination CSS from printEngine is injected automatically.
  */
-export async function exportHtmlToPdf(html: string, filename: string, format: PrintFormat = 'a4') {
-  const fullHtml = wrapDocument(html, { format, printOnly: true, title: filename.replace(/\.pdf$/, '') });
+export async function exportHtmlToPdf(
+  html: string,
+  filename: string,
+  format: PrintFormat = 'a4',
+  orientation: 'portrait' | 'landscape' = 'portrait',
+) {
+  const isLandscape = format === 'a4' && orientation === 'landscape';
+  const fullHtml = wrapDocument(html, {
+    format,
+    printOnly: true,
+    title: filename.replace(/\.pdf$/, ''),
+  });
 
   const iframe = document.createElement('iframe');
   iframe.style.position = 'fixed';
   iframe.style.left = '-9999px';
   iframe.style.top = '0';
-  iframe.style.width = format === 'a4' ? '210mm' : '80mm';
-  iframe.style.height = '297mm';
+  iframe.style.width = format === 'a4' ? (isLandscape ? '297mm' : '210mm') : '80mm';
+  iframe.style.height = isLandscape ? '210mm' : '297mm';
   iframe.style.border = 'none';
   document.body.appendChild(iframe);
 
@@ -156,7 +171,7 @@ export async function exportHtmlToPdf(html: string, filename: string, format: Pr
 
     const target = doc.body;
     if (target) {
-      await exportElementToPdf(target, filename, format);
+      await exportElementToPdf(target, filename, format, orientation);
     }
   } finally {
     iframe.remove();

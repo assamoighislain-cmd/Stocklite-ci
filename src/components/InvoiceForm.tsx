@@ -34,6 +34,42 @@ interface Row {
   quantity: string;
   unit_price: string;
   discount: string;
+  original_price?: number;
+}
+
+interface SalePriceOption {
+  label: string;
+  price: number;
+}
+
+function getProductSalePrices(product: Product, locId: string | null): { options: SalePriceOption[]; minPrice: number } {
+  const options: SalePriceOption[] = [];
+  if (product.price > 0) {
+    options.push({ label: 'Standard', price: Number(product.price) });
+  }
+  const seen = new Set<string>();
+  for (const pr of product.prices ?? []) {
+    if (!pr || !(pr.price > 0)) continue;
+    if (pr.price_type?.active === false) continue;
+    const norm = (pr.price_type?.name ?? '').trim().toLowerCase();
+    if (norm === 'prix mini' || norm === 'prix maxi') continue;
+    if (locId) {
+      if (pr.location_id && pr.location_id !== locId) continue;
+      if (pr.price_type && !isPriceTypeForLocation(pr.price_type, locId)) continue;
+    }
+    const label = pr.price_type?.name?.trim() || 'Tarif';
+    const key = `${label.toLowerCase()}:${pr.price}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    options.push({ label, price: Number(pr.price) });
+  }
+  if (options.length === 0) return { options: [], minPrice: 0 };
+  const minPrice = Math.min(...options.map(o => o.price));
+  return { options, minPrice };
+}
+
+function fmtPrice(n: number) {
+  return new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 }).format(n);
 }
 
 function today() { return new Date().toISOString().split('T')[0]; }
@@ -100,6 +136,7 @@ export function InvoiceForm({
       quantity: String(i.quantity),
       unit_price: String(i.unit_price),
       discount: String(i.discount ?? 0),
+      original_price: Number(i.unit_price),
     })));
     setLoadingEdit(false);
   }, [editId, fetchOne]);
@@ -169,8 +206,8 @@ export function InvoiceForm({
 
   function selectProduct(key: string, productId: string) {
     const p = products.find(p => p.id === productId);
-    if (!p) { updateRow(key, { product_id: null, description: '' }); return; }
-    updateRow(key, { product_id: p.id, description: p.name, unit_price: String(p.price) });
+    if (!p) { updateRow(key, { product_id: null, description: '', original_price: undefined }); return; }
+    updateRow(key, { product_id: p.id, description: p.name, unit_price: String(p.price), original_price: undefined });
   }
 
   function openQuickCreate(key: string) {
@@ -262,6 +299,24 @@ export function InvoiceForm({
     const items = buildItems();
     if (items.length === 0 || items.every(i => !i.description)) { setErr('Ajoutez au moins une ligne.'); return; }
     if (items.some(i => i.description && i.unit_price < 0)) { setErr('Prix unitaire invalide.'); return; }
+
+    for (const r of rows) {
+      if (!r.description.trim() || !r.product_id) continue;
+      const p = products.find(pr => pr.id === r.product_id);
+      if (!p) continue;
+      const { minPrice } = getProductSalePrices(p, invLocationId);
+      if (minPrice <= 0) continue;
+      const enteredPrice = parseFloat(r.unit_price);
+      const effectiveEntered = Number.isNaN(enteredPrice) ? 0 : enteredPrice;
+      const isUnchangedLegacyEdit = Boolean(editId) && r.original_price != null && effectiveEntered === r.original_price;
+      if (!isUnchangedLegacyEdit && effectiveEntered < minPrice) {
+        setErr(
+          `Prix trop bas pour « ${p.name} » : ${fmtPrice(effectiveEntered)} saisi (minimum autorisé : ${fmtPrice(minPrice)}).`,
+        );
+        return;
+      }
+    }
+
     const validItems = items.filter(i => i.description);
     const orderAdvanceNum = parseFloat(orderAdvance) || 0;
     setSaving(true);
@@ -426,13 +481,20 @@ export function InvoiceForm({
             <tbody className="divide-y divide-gray-200/40">
               {rows.map((row, idx) => {
                 const lineTotal = Math.max((parseFloat(row.quantity) || 0) * (parseFloat(row.unit_price) || 0) - (parseFloat(row.discount) || 0), 0);
+                const rowProduct = row.product_id ? products.find(p => p.id === row.product_id) : undefined;
+                const priceInfo = rowProduct ? getProductSalePrices(rowProduct, effectiveQuickLocationId) : null;
+                const minPrice = priceInfo?.minPrice ?? 0;
+                const enteredRaw = parseFloat(row.unit_price);
+                const enteredPrice = Number.isNaN(enteredRaw) ? 0 : enteredRaw;
+                const isUnchangedLegacyEdit = Boolean(editId) && row.original_price != null && enteredPrice === row.original_price;
+                const isTooLow = Boolean(rowProduct && minPrice > 0 && !isUnchangedLegacyEdit && enteredPrice < minPrice);
                 return (
                   <tr key={row.key}>
                     <td className="px-4 py-2 pl-5">
                       <div className="space-y-1.5">
                         <SearchableSelect
                           value={row.product_id ?? ''}
-                          onChange={v => v ? selectProduct(row.key, v) : updateRow(row.key, { product_id: null })}
+                          onChange={v => v ? selectProduct(row.key, v) : updateRow(row.key, { product_id: null, original_price: undefined })}
                           placeholder="— Article libre —"
                           emptyOption="— Article libre —"
                           size="sm"
@@ -448,10 +510,28 @@ export function InvoiceForm({
                           onChange={e => updateRow(row.key, { description: e.target.value })}
                           placeholder={`Description ligne ${idx + 1}`}
                         />
+                        {priceInfo && priceInfo.options.length > 1 && (
+                          <div className="flex flex-wrap gap-1">
+                            {priceInfo.options.map(opt => (
+                              <button
+                                key={`${opt.label}-${opt.price}`}
+                                type="button"
+                                onClick={() => updateRow(row.key, { unit_price: String(opt.price) })}
+                                className={`rounded border px-1.5 py-0.5 text-[10px] font-medium transition ${
+                                  enteredPrice === opt.price
+                                    ? 'border-blue-500 bg-blue-50 text-blue-700'
+                                    : 'border-gray-200 bg-gray-50 text-gray-600 hover:bg-gray-100'
+                                }`}
+                              >
+                                {opt.label} : {fmtPrice(opt.price)}
+                              </button>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     </td>
                     <td className="px-3 py-2">
-                      <span className="text-xs font-mono text-gray-500">{row.product_id ? products.find(p => p.id === row.product_id)?.reference ?? '—' : '—'}</span>
+                      <span className="text-xs font-mono text-gray-500">{rowProduct?.reference ?? '—'}</span>
                     </td>
                     <td className="px-3 py-2">
                       <input
@@ -468,11 +548,20 @@ export function InvoiceForm({
                         type="number"
                         step="any"
                         min="0"
-                        className="w-full rounded border border-gray-300 bg-gray-100/50 px-2 py-1.5 text-sm tabular-nums text-gray-800 outline-none focus:border-blue-500"
+                        className={`w-full rounded border px-2 py-1.5 text-sm tabular-nums outline-none transition ${
+                          isTooLow
+                            ? 'border-red-400 bg-red-50/50 text-red-700 focus:border-red-500'
+                            : 'border-gray-300 bg-gray-100/50 text-gray-800 focus:border-blue-500'
+                        }`}
                         value={row.unit_price}
                         onChange={e => updateRow(row.key, { unit_price: e.target.value })}
                         placeholder="0"
                       />
+                      {rowProduct && minPrice > 0 && (
+                        <p className={`mt-0.5 text-[10px] tabular-nums ${isTooLow ? 'font-semibold text-red-600' : 'text-gray-400'}`}>
+                          Min. : {fmtPrice(minPrice)}
+                        </p>
+                      )}
                     </td>
                     <td className="px-3 py-2">
                       <input
