@@ -122,7 +122,7 @@ export interface TenantLicenseSnapshot {
 }
 
 export type EffectiveLicenseSource = 'company' | 'boutique' | 'none';
-export type LicenseHealth = 'active' | 'expiring' | 'expired' | 'none';
+export type LicenseHealth = 'active' | 'expiring' | 'expired' | 'suspended' | 'none';
 
 export interface EffectiveLocationLicense {
   isLicensed: boolean;
@@ -139,20 +139,32 @@ export interface EffectiveLocationLicense {
  * Precedence rule:
  * "La licence d'exploitation de l'entreprise activée prime sur la licence par boutique."
  *
+ * 0. If the company itself is suspended by the super admin (`tenant.active === false`),
+ *    access is immediately suspended across all boutiques while preserving expiration dates.
  * 1. If the company license is active (tenant.active !== false && license_expires_at > now),
  *    the boutique is automatically covered regardless of its individual boutique expiration.
- * 2. Otherwise, the boutique's own `license_expires_at` determines access.
+ * 2. Otherwise, the boutique's own `active` flag and `license_expires_at` determine access.
  */
 export function resolveLocationLicense(
   tenant: TenantLicenseSnapshot | null | undefined,
   location: Pick<SalesLocation, 'active' | 'license_expires_at'> | null | undefined,
 ): EffectiveLocationLicense {
-  const companyActive =
-    tenant != null &&
-    tenant.active !== false &&
-    isDateActive(tenant.license_expires_at);
-
   const boutiqueExpiresAt = location?.license_expires_at ?? null;
+
+  if (tenant != null && tenant.active === false) {
+    return {
+      isLicensed: false,
+      source: 'none',
+      health: 'suspended',
+      expiresAt: tenant.license_expires_at,
+      daysLeft: daysUntilDate(tenant.license_expires_at),
+      companyLicenseActive: false,
+      boutiqueLicenseActive: false,
+      boutiqueExpiresAt,
+    };
+  }
+
+  const companyActive = tenant != null && isDateActive(tenant.license_expires_at);
   const boutiqueActive = Boolean(location?.active !== false && isDateActive(boutiqueExpiresAt));
 
   if (companyActive) {
@@ -185,10 +197,11 @@ export function resolveLocationLicense(
 
   const daysLeft = daysUntilDate(boutiqueExpiresAt ?? tenant?.license_expires_at ?? null);
   const hasAnyDate = Boolean(boutiqueExpiresAt || tenant?.license_expires_at);
+  const isBoutiqueSuspended = Boolean(location && location.active === false);
   return {
     isLicensed: false,
     source: 'none',
-    health: hasAnyDate ? 'expired' : 'none',
+    health: isBoutiqueSuspended ? 'suspended' : (hasAnyDate ? 'expired' : 'none'),
     expiresAt: boutiqueExpiresAt ?? tenant?.license_expires_at ?? null,
     daysLeft,
     companyLicenseActive: false,
@@ -199,6 +212,10 @@ export function resolveLocationLicense(
 
 export function isCompanyLicenseActive(tenant: TenantLicenseSnapshot | null | undefined): boolean {
   return Boolean(tenant && tenant.active !== false && isDateActive(tenant.license_expires_at));
+}
+
+export function isCompanyLicenseSuspended(tenant: TenantLicenseSnapshot | null | undefined): boolean {
+  return Boolean(tenant && tenant.active === false);
 }
 
 export function getProviderLabel(provider: string | null | undefined): string {

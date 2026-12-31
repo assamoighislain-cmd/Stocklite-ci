@@ -4,7 +4,7 @@ import {
   Pencil, AlertTriangle, Clock, Shield, ChevronRight, X, Search,
   TrendingUp, ArrowUpRight, UserPlus, Eye, EyeOff,
   ShoppingCart, FileText, Package, MapPin, Activity, Trash2,
-  Store, Smartphone, CheckCircle2, Sparkles,
+  Store, Smartphone, CheckCircle2, Sparkles, Ban, RotateCcw,
 } from 'lucide-react';
 import { useTenants, type RevenueStats } from '../hooks/useTenants';
 import type { LicensePayment, SalesLocation } from '../types';
@@ -30,7 +30,8 @@ function daysUntil(dateStr: string | null): number | null {
   return Math.ceil((new Date(dateStr).getTime() - Date.now()) / 86_400_000);
 }
 
-function licenseStatus(t: Tenant): 'active' | 'expiring' | 'expired' | 'none' {
+function licenseStatus(t: Tenant): 'suspended' | 'active' | 'expiring' | 'expired' | 'none' {
+  if (t.active === false) return 'suspended';
   const d = daysUntil(t.license_expires_at);
   if (d === null) return 'none';
   if (d < 0) return 'expired';
@@ -39,10 +40,11 @@ function licenseStatus(t: Tenant): 'active' | 'expiring' | 'expired' | 'none' {
 }
 
 const STATUS_CONFIG = {
-  active:   { label: 'Active',         icon: CheckCircle,    bg: 'bg-emerald-100', text: 'text-emerald-700', iconColor: 'text-emerald-600', bar: 'bg-emerald-500' },
-  expiring: { label: 'Expire bientot', icon: AlertTriangle,  bg: 'bg-amber-100',   text: 'text-amber-700',   iconColor: 'text-amber-600',   bar: 'bg-amber-500' },
-  expired:  { label: 'Expiree',        icon: XCircle,        bg: 'bg-red-100',     text: 'text-red-700',     iconColor: 'text-red-600',     bar: 'bg-red-500' },
-  none:     { label: 'Non definie',    icon: Clock,          bg: 'bg-gray-100',    text: 'text-gray-700',    iconColor: 'text-gray-600',    bar: 'bg-gray-500' },
+  suspended: { label: 'Suspendue',      icon: Ban,            bg: 'bg-red-100',     text: 'text-red-800',     iconColor: 'text-red-700',     bar: 'bg-red-600' },
+  active:    { label: 'Active',         icon: CheckCircle,    bg: 'bg-emerald-100', text: 'text-emerald-700', iconColor: 'text-emerald-600', bar: 'bg-emerald-500' },
+  expiring:  { label: 'Expire bientot', icon: AlertTriangle,  bg: 'bg-amber-100',   text: 'text-amber-700',   iconColor: 'text-amber-600',   bar: 'bg-amber-500' },
+  expired:   { label: 'Expiree',        icon: XCircle,        bg: 'bg-red-100',     text: 'text-red-700',     iconColor: 'text-red-600',     bar: 'bg-red-500' },
+  none:      { label: 'Non definie',    icon: Clock,          bg: 'bg-gray-100',    text: 'text-gray-700',    iconColor: 'text-gray-600',    bar: 'bg-gray-500' },
 } as const;
 
 function StatCard({ icon: Icon, label, value, sub, bg, iconColor }: {
@@ -65,7 +67,7 @@ function StatCard({ icon: Icon, label, value, sub, bg, iconColor }: {
 export function TenantsPage() {
   const {
     tenants, subscriptions, plans, licensePayments, tenantLocations, loading,
-    createTenant, updateTenant, deleteTenant, createSubscription, deleteSubscription,
+    createTenant, updateTenant, updateLocationActive, deleteTenant, createSubscription, deleteSubscription,
     validateLicensePayment, rejectLicensePayment,
     fetchSubscriptions, fetchPlans, fetchLicensePayments, fetchTenantLocations,
     assignUserToTenant, createTenantUser,
@@ -93,6 +95,8 @@ export function TenantsPage() {
   const [error, setError] = useState('');
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
   const [search, setSearch] = useState('');
+  const [confirmSuspendTenantId, setConfirmSuspendTenantId] = useState<string | null>(null);
+  const [togglingTenantId, setTogglingTenantId] = useState<string | null>(null);
 
   useEffect(() => {
     supabase.from('user_profiles').select('*').then(({ data }) => setAllUsers((data ?? []) as UserProfile[]));
@@ -122,10 +126,11 @@ export function TenantsPage() {
   }, [selectedId, fetchSubscriptions, fetchTenantLocations]);
 
   const stats = useMemo(() => {
+    const suspended = tenants.filter(t => licenseStatus(t) === 'suspended').length;
     const active = tenants.filter(t => licenseStatus(t) === 'active').length;
     const expiring = tenants.filter(t => licenseStatus(t) === 'expiring').length;
     const expired = tenants.filter(t => licenseStatus(t) === 'expired').length;
-    return { total: tenants.length, active, expiring, expired, users: allUsers.filter(u => u.role !== 'super_admin').length };
+    return { total: tenants.length, suspended, active, expiring, expired, users: allUsers.filter(u => u.role !== 'super_admin').length };
   }, [tenants, allUsers]);
 
   const filteredTenants = useMemo(() => {
@@ -363,11 +368,12 @@ export function TenantsPage() {
       {tab === 'dashboard' && (
         <div className="space-y-6">
           {/* Stat cards */}
-          <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
             <StatCard icon={Building2} label="Entreprises" value={stats.total} bg="bg-blue-100" iconColor="text-blue-600" />
             <StatCard icon={CheckCircle} label="Licences actives" value={stats.active} bg="bg-emerald-100" iconColor="text-emerald-600" />
             <StatCard icon={AlertTriangle} label="Expirent bientot" value={stats.expiring} sub="sous 30 jours" bg="bg-amber-100" iconColor="text-amber-600" />
-            <StatCard icon={XCircle} label="Expirees" value={stats.expired} bg="bg-red-100" iconColor="text-red-600" />
+            <StatCard icon={Ban} label="Suspendues" value={stats.suspended} bg="bg-red-100" iconColor="text-red-700" />
+            <StatCard icon={XCircle} label="Expirees" value={stats.expired} bg="bg-red-50" iconColor="text-red-500" />
             <StatCard icon={Users} label="Utilisateurs" value={stats.users} bg="bg-sky-100" iconColor="text-sky-600" />
           </div>
 
@@ -385,7 +391,7 @@ export function TenantsPage() {
               <div className="divide-y divide-gray-50">
                 {[...tenants]
                   .sort((a, b) => {
-                    const order = { expired: 0, expiring: 1, none: 2, active: 3 };
+                    const order = { suspended: 0, expired: 1, expiring: 2, none: 3, active: 4 };
                     return order[licenseStatus(a)] - order[licenseStatus(b)];
                   })
                   .map(t => {
@@ -525,12 +531,70 @@ export function TenantsPage() {
                       </div>
                     )}
                   </div>
-                  <div className="border-t border-gray-100 px-5 py-2.5 bg-gray-50 flex items-center justify-between">
-                    <div className="flex gap-2">
+                  <div className="border-t border-gray-100 px-5 py-2.5 bg-gray-50 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-3 flex-wrap">
                       <button onClick={e => { e.stopPropagation(); setEditTenant(t); setForm({ name: t.name, max_users: String(t.max_users ?? 5) }); setShowForm(true); }}
                         className="text-xs text-blue-600 hover:underline flex items-center gap-1"><Pencil className="h-3 w-3" /> Modifier</button>
+                      {t.active === false ? (
+                        <button
+                          type="button"
+                          disabled={togglingTenantId === t.id}
+                          onClick={async e => {
+                            e.stopPropagation();
+                            setError('');
+                            setTogglingTenantId(t.id);
+                            try {
+                              await updateTenant(t.id, { active: true });
+                            } catch (err) {
+                              setError(err instanceof Error ? translateError(err.message) : 'Erreur lors de la réactivation');
+                            } finally {
+                              setTogglingTenantId(null);
+                            }
+                          }}
+                          className="text-xs font-semibold text-emerald-700 hover:underline flex items-center gap-1 disabled:opacity-50"
+                        >
+                          <RotateCcw className="h-3 w-3" /> {togglingTenantId === t.id ? 'Réactivation…' : 'Réactiver'}
+                        </button>
+                      ) : confirmSuspendTenantId === t.id ? (
+                        <div className="flex items-center gap-1.5" onClick={e => e.stopPropagation()}>
+                          <button
+                            type="button"
+                            disabled={togglingTenantId === t.id}
+                            onClick={async () => {
+                              setError('');
+                              setTogglingTenantId(t.id);
+                              try {
+                                await updateTenant(t.id, { active: false });
+                                setConfirmSuspendTenantId(null);
+                              } catch (err) {
+                                setError(err instanceof Error ? translateError(err.message) : 'Erreur lors de la suspension');
+                              } finally {
+                                setTogglingTenantId(null);
+                              }
+                            }}
+                            className="rounded bg-red-600 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-red-500 disabled:opacity-50"
+                          >
+                            {togglingTenantId === t.id ? '…' : 'Confirmer'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmSuspendTenantId(null)}
+                            className="rounded border border-gray-200 bg-white px-1.5 py-0.5 text-[11px] text-gray-500 hover:bg-gray-100"
+                          >
+                            Annuler
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={e => { e.stopPropagation(); setConfirmSuspendTenantId(t.id); }}
+                          className="text-xs font-medium text-red-600 hover:underline flex items-center gap-1"
+                        >
+                          <Ban className="h-3 w-3" /> Suspendre
+                        </button>
+                      )}
                     </div>
-                    <ArrowUpRight className="h-3.5 w-3.5 text-gray-300 group-hover:text-blue-500 transition" />
+                    <ArrowUpRight className="h-3.5 w-3.5 text-gray-300 group-hover:text-blue-500 transition shrink-0" />
                   </div>
                 </div>
               );
@@ -551,6 +615,24 @@ export function TenantsPage() {
           onAddBoutiqueSub={(locId) => openSubscriptionModal('location', locId)}
           onDisableCompanyLicense={async () => {
             await updateTenant(selected.id, { license_expires_at: null });
+          }}
+          onToggleCompanyActive={async (active) => {
+            setError('');
+            try {
+              await updateTenant(selected.id, { active });
+            } catch (err) {
+              setError(err instanceof Error ? translateError(err.message) : 'Erreur lors de la mise à jour');
+              throw err;
+            }
+          }}
+          onToggleLocationActive={async (locationId, active) => {
+            setError('');
+            try {
+              await updateLocationActive(locationId, active);
+            } catch (err) {
+              setError(err instanceof Error ? translateError(err.message) : 'Erreur lors de la mise à jour');
+              throw err;
+            }
           }}
           onDeleteSub={async (id) => { await deleteSubscription(id); }}
           onAssign={uid => handleAssignUser(uid, selected.id)}
@@ -1121,6 +1203,7 @@ function MiniStat({ icon: Icon, label, value, sub }: { icon: React.ElementType; 
 function TenantDetail({
   tenant, allUsers, locations, subscriptions,
   onEdit, onAddSub, onAddBoutiqueSub, onDisableCompanyLicense,
+  onToggleCompanyActive, onToggleLocationActive,
   onDeleteSub, onAssign, onUnassign, onCreateUser, onDeleteUser, onUpdateRole, onUpdateStatus, onDeleteTenant, saving,
 }: {
   tenant: Tenant;
@@ -1131,6 +1214,8 @@ function TenantDetail({
   onAddSub: () => void;
   onAddBoutiqueSub: (locId: string) => void;
   onDisableCompanyLicense: () => Promise<void>;
+  onToggleCompanyActive: (active: boolean) => Promise<void>;
+  onToggleLocationActive: (locationId: string, active: boolean) => Promise<void>;
   onDeleteSub: (id: string) => Promise<void>;
   onAssign: (uid: string) => void;
   onUnassign: (uid: string) => void;
@@ -1146,9 +1231,14 @@ function TenantDetail({
   const [showPwd, setShowPwd] = useState(false);
   const [localError, setLocalError] = useState('');
   const [confirmDisableCompany, setConfirmDisableCompany] = useState(false);
+  const [confirmSuspendCompany, setConfirmSuspendCompany] = useState(false);
+  const [togglingCompany, setTogglingCompany] = useState(false);
+  const [confirmSuspendLocId, setConfirmSuspendLocId] = useState<string | null>(null);
+  const [togglingLocId, setTogglingLocId] = useState<string | null>(null);
   const [confirmDeleteSubId, setConfirmDeleteSubId] = useState<string | null>(null);
   const [disablingCompany, setDisablingCompany] = useState(false);
 
+  const isSuspended = tenant.active === false;
   const status = licenseStatus(tenant);
   const cfg = STATUS_CONFIG[status];
   const StatusIcon = cfg.icon;
@@ -1185,10 +1275,68 @@ function TenantDetail({
             <h2 className="text-xl font-bold text-gray-900">{tenant.name}</h2>
             <p className="text-sm text-gray-400 font-mono">{tenant.slug}</p>
           </div>
-          <div className="flex items-center gap-2 flex-shrink-0">
+          <div className="flex items-center gap-2 flex-wrap flex-shrink-0">
             <span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-medium ${cfg.bg} ${cfg.text}`}>
               <StatusIcon className="h-4 w-4" /> {cfg.label}
             </span>
+            {isSuspended ? (
+              <button
+                type="button"
+                disabled={togglingCompany}
+                onClick={async () => {
+                  setTogglingCompany(true);
+                  try {
+                    await onToggleCompanyActive(true);
+                  } catch {
+                    // surfaced via parent error banner
+                  } finally {
+                    setTogglingCompany(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-500 transition disabled:opacity-50"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                {togglingCompany ? 'Réactivation…' : 'Réactiver la licence'}
+              </button>
+            ) : confirmSuspendCompany ? (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={togglingCompany}
+                  onClick={async () => {
+                    setTogglingCompany(true);
+                    try {
+                      await onToggleCompanyActive(false);
+                      setConfirmSuspendCompany(false);
+                    } catch {
+                      // surfaced via parent error banner
+                    } finally {
+                      setTogglingCompany(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-3 py-2 text-xs font-semibold text-white hover:bg-red-500 transition disabled:opacity-50"
+                >
+                  <Ban className="h-3.5 w-3.5" />
+                  {togglingCompany ? 'Suspension…' : 'Confirmer la suspension'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmSuspendCompany(false)}
+                  className="rounded-lg border border-gray-200 bg-white px-2.5 py-2 text-xs font-medium text-gray-600 hover:bg-gray-100 transition"
+                >
+                  Annuler
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmSuspendCompany(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 transition"
+                title="Suspendre immédiatement la licence (même si elle est active)"
+              >
+                <Ban className="h-3.5 w-3.5" /> Suspendre la licence
+              </button>
+            )}
             <button onClick={onEdit} className="rounded-lg border border-gray-200 p-2 hover:bg-gray-50 transition">
               <Pencil className="h-4 w-4 text-gray-500" />
             </button>
@@ -1198,6 +1346,17 @@ function TenantDetail({
             </button>
           </div>
         </div>
+        {isSuspended && (
+          <div className="border-t border-red-200 bg-red-50 px-5 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-red-800">
+            <div className="flex items-center gap-2 font-medium">
+              <Ban className="h-4 w-4 text-red-600 shrink-0" />
+              <span>
+                Licence suspendue par le Super Admin — l’accès de toutes les boutiques de cette entreprise est bloqué.
+                {tenant.license_expires_at && ` La date d’échéance (${new Date(tenant.license_expires_at).toLocaleDateString('fr-FR')}) est conservée pour la réactivation.`}
+              </span>
+            </div>
+          </div>
+        )}
         {/* License + quota bar */}
         <div className="border-t border-gray-100 px-5 py-3 bg-gray-50 flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
           <div className="flex items-center gap-2 text-gray-600">
@@ -1298,7 +1457,17 @@ function TenantDetail({
                   <div className="min-w-0">
                     <p className="text-sm font-semibold text-gray-900">{loc.name}</p>
                     <p className="text-xs text-gray-500">
-                      {eff.source === 'company' ? (
+                      {eff.health === 'suspended' && isSuspended ? (
+                        <span className="inline-flex items-center gap-1 text-red-700 font-medium">
+                          <Ban className="h-3 w-3" /> Bloquée (licence entreprise suspendue)
+                          {loc.license_expires_at && ` · échéance conservée : ${new Date(loc.license_expires_at).toLocaleDateString('fr-FR')}`}
+                        </span>
+                      ) : loc.active === false ? (
+                        <span className="inline-flex items-center gap-1 text-red-700 font-medium">
+                          <Ban className="h-3 w-3" /> Licence boutique suspendue
+                          {loc.license_expires_at && ` (échéance conservée : ${new Date(loc.license_expires_at).toLocaleDateString('fr-FR')})`}
+                        </span>
+                      ) : eff.source === 'company' ? (
                         <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
                           <Sparkles className="h-3 w-3" /> Couverte par la licence entreprise
                           {loc.license_expires_at && ` (boutique : ${new Date(loc.license_expires_at).toLocaleDateString('fr-FR')})`}
@@ -1310,20 +1479,83 @@ function TenantDetail({
                       )}
                     </p>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                      eff.source === 'company'
-                        ? 'bg-emerald-100 text-emerald-800'
-                        : eff.source === 'boutique'
-                          ? eff.health === 'expiring' ? 'bg-amber-100 text-amber-800' : 'bg-blue-100 text-blue-800'
-                          : 'bg-red-100 text-red-700'
+                      isSuspended || loc.active === false
+                        ? 'bg-red-100 text-red-800'
+                        : eff.source === 'company'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : eff.source === 'boutique'
+                            ? eff.health === 'expiring' ? 'bg-amber-100 text-amber-800' : 'bg-blue-100 text-blue-800'
+                            : 'bg-red-100 text-red-700'
                     }`}>
-                      {eff.source === 'company'
-                        ? 'Prime entreprise'
-                        : eff.source === 'boutique'
-                          ? `Active · ${eff.daysLeft}j`
-                          : eff.health === 'expired' ? 'Expirée' : 'Non activée'}
+                      {isSuspended
+                        ? 'Suspendue (entreprise)'
+                        : loc.active === false
+                          ? 'Suspendue'
+                          : eff.source === 'company'
+                            ? 'Prime entreprise'
+                            : eff.source === 'boutique'
+                              ? `Active · ${eff.daysLeft}j`
+                              : eff.health === 'expired' ? 'Expirée' : 'Non activée'}
                     </span>
+                    {!isSuspended && (
+                      loc.active === false ? (
+                        <button
+                          type="button"
+                          disabled={togglingLocId === loc.id}
+                          onClick={async () => {
+                            setTogglingLocId(loc.id);
+                            try {
+                              await onToggleLocationActive(loc.id, true);
+                            } catch {
+                              // surfaced via parent error banner
+                            } finally {
+                              setTogglingLocId(null);
+                            }
+                          }}
+                          className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 transition disabled:opacity-50"
+                        >
+                          {togglingLocId === loc.id ? '…' : 'Réactiver'}
+                        </button>
+                      ) : confirmSuspendLocId === loc.id ? (
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={togglingLocId === loc.id}
+                            onClick={async () => {
+                              setTogglingLocId(loc.id);
+                              try {
+                                await onToggleLocationActive(loc.id, false);
+                                setConfirmSuspendLocId(null);
+                              } catch {
+                                // surfaced via parent error banner
+                              } finally {
+                                setTogglingLocId(null);
+                              }
+                            }}
+                            className="rounded bg-red-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-red-500 disabled:opacity-50"
+                          >
+                            {togglingLocId === loc.id ? '…' : 'Confirmer'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmSuspendLocId(null)}
+                            className="rounded border border-gray-200 bg-white px-2 py-1 text-[11px] text-gray-500 hover:bg-gray-100"
+                          >
+                            Annuler
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmSuspendLocId(loc.id)}
+                          className="rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700 hover:bg-red-100 transition"
+                        >
+                          Suspendre
+                        </button>
+                      )
+                    )}
                     <button
                       type="button"
                       onClick={() => onAddBoutiqueSub(loc.id)}

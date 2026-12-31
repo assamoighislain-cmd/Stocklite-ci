@@ -11,6 +11,7 @@ interface LicenseExpiredProps {
   expiresAt?: string | null;
   locations?: SalesLocation[];
   canRenew?: boolean;
+  isSuspended?: boolean;
   onRefresh?: () => Promise<void> | void;
   onSignOut: () => void;
 }
@@ -22,11 +23,13 @@ export function LicenseExpired({
   expiresAt,
   locations = [],
   canRenew = false,
+  isSuspended = false,
   onRefresh,
   onSignOut,
 }: LicenseExpiredProps) {
-  const { plans, submitting, initiatePayment } = useLicenseRenewal(canRenew ? tenantId : null);
-  const [showRenewal, setShowRenewal] = useState(canRenew);
+  const effectiveCanRenew = canRenew && !isSuspended;
+  const { plans, submitting, initiatePayment } = useLicenseRenewal(effectiveCanRenew ? tenantId : null);
+  const [showRenewal, setShowRenewal] = useState(effectiveCanRenew);
   const [checking, setChecking] = useState(false);
 
   async function handleCheckStatus() {
@@ -41,14 +44,16 @@ export function LicenseExpired({
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-50 to-slate-100 flex items-center justify-center p-4">
-      <div className={`bg-white rounded-2xl shadow-xl border border-slate-200 w-full p-6 sm:p-8 space-y-5 ${showRenewal && canRenew ? 'max-w-2xl' : 'max-w-md text-center'}`}>
-        <div className={showRenewal && canRenew ? 'flex items-start gap-4' : 'space-y-4 text-center'}>
-          <div className={`w-14 h-14 rounded-2xl bg-amber-100 flex items-center justify-center shrink-0 ${showRenewal && canRenew ? '' : 'mx-auto'}`}>
-            <ShieldAlert className="h-7 w-7 text-amber-600" />
+      <div className={`bg-white rounded-2xl shadow-xl border border-slate-200 w-full p-6 sm:p-8 space-y-5 ${showRenewal && effectiveCanRenew ? 'max-w-2xl' : 'max-w-md text-center'}`}>
+        <div className={showRenewal && effectiveCanRenew ? 'flex items-start gap-4' : 'space-y-4 text-center'}>
+          <div className={`w-14 h-14 rounded-2xl flex items-center justify-center shrink-0 ${isSuspended ? 'bg-red-100' : 'bg-amber-100'} ${showRenewal && effectiveCanRenew ? '' : 'mx-auto'}`}>
+            <ShieldAlert className={`h-7 w-7 ${isSuspended ? 'text-red-600' : 'text-amber-600'}`} />
           </div>
           <div className="space-y-1.5 flex-1">
             <h1 className="text-xl font-bold text-slate-900">
-              {locationName ? `Licence expirée — ${locationName}` : 'Licence d’exploitation expirée'}
+              {isSuspended
+                ? (locationName ? `Licence suspendue — ${locationName}` : 'Licence d’exploitation suspendue')
+                : (locationName ? `Licence expirée — ${locationName}` : 'Licence d’exploitation expirée')}
             </h1>
             {tenantName && (
               <p className="text-xs text-slate-500">
@@ -61,18 +66,30 @@ export function LicenseExpired({
               </p>
             )}
             <p className="text-slate-600 text-sm leading-relaxed">
-              {locationName
-                ? `La licence d'exploitation de la boutique « ${locationName} » n'est plus active`
-                : "Votre licence d'exploitation StockLite n'est plus active"}
-              {expiresAt && ` (expirée le ${new Date(expiresAt).toLocaleDateString('fr-FR', { day: '2-digit', month: 'long', year: 'numeric' })})`}.
-              {canRenew
-                ? ' Renouvelez directement ci-dessous via Global Monnaie (10 000 F / mois, 50 000 F / semestre ou 100 000 F / an).'
-                : " Contactez l'administrateur de votre entreprise pour renouveler la licence."}
+              {isSuspended ? (
+                <>
+                  {locationName
+                    ? `La licence d'exploitation de la boutique « ${locationName} » a été suspendue par l'administrateur de la plateforme.`
+                    : "La licence d'exploitation de votre entreprise a été suspendue par l'administrateur de la plateforme."}
+                  {expiresAt && ` Date d'échéance conservée : ${new Date(expiresAt).toLocaleDateString('fr-FR', { day: '2-digit', month: 'long', year: 'numeric' })}.`}
+                  {" L'accès est temporairement bloqué jusqu'à sa réactivation."}
+                </>
+              ) : (
+                <>
+                  {locationName
+                    ? `La licence d'exploitation de la boutique « ${locationName} » n'est plus active`
+                    : "Votre licence d'exploitation StockLite n'est plus active"}
+                  {expiresAt && ` (expirée le ${new Date(expiresAt).toLocaleDateString('fr-FR', { day: '2-digit', month: 'long', year: 'numeric' })})`}.
+                  {effectiveCanRenew
+                    ? ' Renouvelez directement ci-dessous via Global Monnaie (10 000 F / mois, 50 000 F / semestre ou 100 000 F / an).'
+                    : " Contactez l'administrateur de votre entreprise pour renouveler la licence."}
+                </>
+              )}
             </p>
           </div>
         </div>
 
-        {canRenew && tenantId && showRenewal && (
+        {effectiveCanRenew && tenantId && showRenewal && (
           <div className="border-t border-slate-200 pt-5">
             <GlobalMonnaieRenewalForm
               tenantId={tenantId}
@@ -87,7 +104,7 @@ export function LicenseExpired({
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-4">
           <div className="flex flex-wrap items-center gap-2">
-            {canRenew && tenantId && !showRenewal && (
+            {effectiveCanRenew && tenantId && !showRenewal && (
               <button
                 type="button"
                 onClick={() => setShowRenewal(true)}

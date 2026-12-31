@@ -71,6 +71,7 @@ import { supabase, isSupabaseConfigured } from './lib/supabase';
 import { setMeta as cacheMeta, getMeta as getCachedMeta } from './lib/offlineDb';
 import {
   isCompanyLicenseActive,
+  isCompanyLicenseSuspended,
   resolveLocationLicense,
   type TenantLicenseSnapshot,
 } from './lib/license';
@@ -1042,7 +1043,8 @@ function AppShell({
   }
 
   // License enforcement with strict precedence:
-  // Active company license overrides per-boutique licenses.
+  // Suspended company overrides everything; otherwise active company license overrides per-boutique licenses.
+  const companyLicenseIsSuspended = isCompanyLicenseSuspended(tenantLicense);
   const companyLicenseIsActive = isCompanyLicenseActive(tenantLicense);
   const licensedLocations = useMemo(
     () => activeLocations.filter(loc => resolveLocationLicense(tenantLicense, loc).isLicensed),
@@ -1059,6 +1061,21 @@ function AppShell({
 
   const shouldCheckLicense = !isSuperAdmin && Boolean(profile.tenant_id) && tenantLicenseLoaded && !locationsLoading;
 
+  if (shouldCheckLicense && companyLicenseIsSuspended) {
+    return (
+      <LicenseExpired
+        tenantId={profile.tenant_id}
+        tenantName={effectiveTenantName ?? undefined}
+        expiresAt={tenantLicense?.license_expires_at ?? null}
+        locations={locations}
+        canRenew={false}
+        isSuspended
+        onRefresh={async () => { await Promise.all([onRefreshLicense(), refetchLocations()]); }}
+        onSignOut={async () => { await signOut(); }}
+      />
+    );
+  }
+
   if (shouldCheckLicense && !companyLicenseIsActive) {
     // Non-admin user assigned to a specific boutique: blocked if that boutique has no active license
     if (!isAdmin && assignedLocationObj) {
@@ -1072,6 +1089,7 @@ function AppShell({
             expiresAt={eff.expiresAt}
             locations={locations}
             canRenew={false}
+            isSuspended={eff.health === 'suspended'}
             onRefresh={async () => { await Promise.all([onRefreshLicense(), refetchLocations()]); }}
             onSignOut={async () => { await signOut(); }}
           />

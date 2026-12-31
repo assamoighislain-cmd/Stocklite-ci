@@ -95,6 +95,15 @@ export function useTenants() {
     setTenants(prev => prev.map(t => t.id === id ? { ...t, ...patch } : t));
   }
 
+  async function updateLocationActive(locationId: string, active: boolean) {
+    const { error } = await supabase
+      .from('sales_locations')
+      .update({ active, updated_at: new Date().toISOString() })
+      .eq('id', locationId);
+    if (error) throw new Error(translateError(error.message));
+    setTenantLocations(prev => prev.map(l => l.id === locationId ? { ...l, active } : l));
+  }
+
   async function createSubscription(input: {
     tenant_id: string;
     scope?: 'tenant' | 'location';
@@ -317,7 +326,7 @@ export function useTenants() {
   return {
     tenants, subscriptions, plans, licensePayments, tenantLocations, loading,
     fetchTenants, fetchSubscriptions, fetchPlans, fetchLicensePayments, fetchTenantLocations,
-    createTenant, updateTenant, deleteTenant, createSubscription, deleteSubscription,
+    createTenant, updateTenant, updateLocationActive, deleteTenant, createSubscription, deleteSubscription,
     validateLicensePayment, rejectLicensePayment,
     createPlan, deletePlan,
     assignUserToTenant, createTenantUser,
